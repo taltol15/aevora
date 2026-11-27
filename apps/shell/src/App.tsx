@@ -12,6 +12,8 @@ import { NotesApp } from "./apps/Notes";
 import { FilesApp } from "./apps/Files";
 import { TerminalApp } from "./apps/Terminal";
 import { SettingsApp } from "./apps/Settings";
+import { StoreApp } from "./apps/Store";
+import { AppHost } from "./components/AppHost";
 
 function useMobile() {
   const [mobile, setMobile] = useState(isMobileViewport);
@@ -30,8 +32,16 @@ function AppContent({ win }: { win: WindowState }) {
     case "files": return <FilesApp />;
     case "terminal": return <TerminalApp />;
     case "settings": return <SettingsApp />;
+    case "store": return <StoreApp query={win.arg} />;
     case "surface": return win.surface ? <Surface spec={win.surface} /> : null;
+    case "app": return <InstalledAppWindow win={win} />;
   }
+}
+
+function InstalledAppWindow({ win }: { win: WindowState }) {
+  const app = useOS((s) => (win.arg ? s.installed[win.arg] : undefined));
+  if (!app) return <div className="app-problem ae-dim">This app is no longer installed.</div>;
+  return <AppHost key={app.digest + app.granted.join(",")} app={app} windowId={win.id} />;
 }
 
 export function App() {
@@ -45,6 +55,8 @@ export function App() {
     const root = document.documentElement;
     for (const [k, v] of Object.entries(themeToCssVars(theme))) root.style.setProperty(k, v);
     root.dataset.mode = theme.mode;
+    // Installed apps declare the same scheme, so their frames stay transparent (glass).
+    root.style.colorScheme = theme.mode;
     document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme.wallpaper[0] ?? "#000");
   }, [theme]);
 

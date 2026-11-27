@@ -1,0 +1,83 @@
+<!doctype html>
+<html>
+<head>
+  <title>Habits</title>
+  <style>
+    body { padding: 18px; }
+    form { display: flex; gap: 8px; margin-bottom: 14px; }
+    form .btn { white-space: nowrap; }
+    table { width: 100%; border-collapse: collapse; }
+    th { font-size: 11px; font-weight: 600; color: var(--ae-text-dim); text-transform: uppercase; letter-spacing: .06em; padding: 4px 0; }
+    td { padding: 6px 0; border-top: 1px solid var(--ae-border); }
+    td.name { padding-inline-end: 10px; }
+    td.day { text-align: center; width: 40px; }
+    .check { width: 28px; height: 28px; border-radius: 50%; border: 1.5px solid var(--ae-border); background: none; cursor: pointer; }
+    .check.on { background: var(--ae-accent); border-color: var(--ae-accent); color: var(--ae-on-accent); }
+    .streak { font-size: 12px; color: var(--ae-accent); }
+    .del { border: 0; background: none; color: var(--ae-text-dim); cursor: pointer; font-size: 16px; }
+    .empty { text-align: center; padding: 30px 0; }
+  </style>
+</head>
+<body>
+  <form id="add"><input id="name" dir="auto" placeholder="New habit, e.g. Read 20 minutes" maxlength="60"><button class="btn primary">Add</button></form>
+  <table><thead><tr id="head"><th></th></tr></thead><tbody id="rows"></tbody></table>
+  <div class="empty dim" id="empty">No habits yet. Add one above.</div>
+  <script>
+    let habits = [];
+    const days = [...Array(7)].map((_, i) => { const d = new Date(); d.setDate(d.getDate() - 6 + i); return d; });
+    const key = (d) => d.toISOString().slice(0, 10);
+    const head = document.getElementById("head");
+    for (const d of days) head.insertAdjacentHTML("beforeend", `<th>${d.toLocaleDateString(undefined, { weekday: "narrow" })}</th>`);
+    head.insertAdjacentHTML("beforeend", "<th></th>");
+
+    function streak(h) {
+      let n = 0;
+      for (let i = days.length - 1; i >= 0 && h.done.includes(key(days[i])); i--) n++;
+      return n;
+    }
+    function render() {
+      const rows = document.getElementById("rows");
+      rows.innerHTML = "";
+      document.getElementById("empty").hidden = habits.length > 0;
+      habits.forEach((h, hi) => {
+        const tr = document.createElement("tr");
+        const s = streak(h);
+        tr.innerHTML = `<td class="name" dir="auto"></td>`;
+        tr.firstChild.textContent = h.name;
+        if (s > 1) tr.firstChild.insertAdjacentHTML("beforeend", ` <span class="streak">🔥 ${s}</span>`);
+        days.forEach((d) => {
+          const td = document.createElement("td"); td.className = "day";
+          const b = document.createElement("button");
+          const on = h.done.includes(key(d));
+          b.className = "check" + (on ? " on" : ""); b.textContent = on ? "✓" : "";
+          b.setAttribute("aria-label", `${h.name} on ${d.toDateString()}`);
+          b.onclick = () => toggle(hi, key(d));
+          td.appendChild(b); tr.appendChild(td);
+        });
+        const del = document.createElement("td");
+        del.innerHTML = '<button class="del" aria-label="Delete">×</button>';
+        del.firstChild.onclick = () => { habits.splice(hi, 1); save(); };
+        tr.appendChild(del);
+        rows.appendChild(tr);
+      });
+    }
+    async function load() { habits = (await aevora.storage.get("habits")) || []; render(); }
+    async function save() { render(); await aevora.storage.set("habits", habits); }
+    function toggle(i, day) {
+      const h = habits[i];
+      h.done = h.done.includes(day) ? h.done.filter((x) => x !== day) : [...h.done, day].slice(-60);
+      save();
+    }
+    document.getElementById("add").onsubmit = (e) => {
+      e.preventDefault();
+      const input = document.getElementById("name");
+      if (!input.value.trim()) return;
+      habits.push({ name: input.value.trim(), done: [] });
+      input.value = "";
+      save();
+    };
+    aevora.ready.then(load);
+    aevora.on("storage", load);
+  </script>
+</body>
+</html>

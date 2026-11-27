@@ -1,0 +1,11 @@
+{
+  "id": "dev.aevora.markdown",
+  "name": "Markdown Reader",
+  "version": "1.0.0",
+  "icon": "📖",
+  "description": "Read your notes and documents as formatted pages. Reads files only; it can't change them.",
+  "category": "productivity",
+  "author": "Aevora",
+  "permissions": ["files.read"],
+  "window": { "width": 720, "height": 520 }
+}

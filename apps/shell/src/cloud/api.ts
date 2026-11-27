@@ -42,10 +42,11 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   } catch {
     throw new CloudError("Can't reach Aevora Cloud. Is the server running?", 0);
   }
-  const body = (await res.json().catch(() => ({}))) as { error?: string };
+  const body = (await res.json().catch(() => ({}))) as { error?: string; details?: string[] };
   if (!res.ok) {
     if (res.status === 401 && token) useOS.getState().setAccount(null);
-    throw new CloudError(body.error ?? `Aevora Cloud error ${res.status}`, res.status);
+    const details = body.details?.length ? `: ${body.details.join("; ")}` : "";
+    throw new CloudError((body.error ?? `Aevora Cloud error ${res.status}`) + details, res.status);
   }
   return body as T;
 }
@@ -112,3 +113,44 @@ export function friendlyError(err: unknown): string {
   }
   return String(err);
 }
+
+// ── Aevora Store ───────────────────────────────────────────────────────
+export interface StoreApp {
+  id: string;
+  name: string;
+  icon: string;
+  description: string;
+  category: string;
+  author: string;
+  version: string;
+  installs: number;
+  official: boolean;
+  updatedAt: string;
+  permissions: string[];
+}
+
+async function publicGet<T>(path: string): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(API_BASE + path);
+  } catch {
+    throw new CloudError("Can't reach the Aevora Store. Is Aevora Cloud running?", 0);
+  }
+  const body = (await res.json().catch(() => ({}))) as { error?: string };
+  if (!res.ok) throw new CloudError(body.error ?? `Store error ${res.status}`, res.status);
+  return body as T;
+}
+
+export const storeList = (q = "", category = "") =>
+  publicGet<{ apps: StoreApp[]; categories: string[] }>(
+    `/store/apps?${new URLSearchParams({ ...(q ? { q } : {}), ...(category ? { category } : {}) })}`,
+  );
+export const storeApp = (id: string) =>
+  publicGet<{ app: StoreApp; versions: { version: string; publishedAt: string }[] }>(`/store/apps/${encodeURIComponent(id)}`);
+export const storePackage = (id: string) =>
+  publicGet<{ package: import("@aevora/sdk").AppPackage; digest: string; signature: string }>(`/store/apps/${encodeURIComponent(id)}/package`);
+export const storeKey = () => publicGet<{ publicKey: string }>("/store/key");
+export const markInstalled = (id: string) => post(`/store/apps/${encodeURIComponent(id)}/installed`).catch(() => undefined);
+export const publishApp = (pkg: unknown) => post<{ id: string; version: string }>("/store/apps", pkg);
+export const myApps = () => call<{ apps: StoreApp[] }>("/store/mine");
+export const unpublishApp = (id: string) => call(`/store/apps/${encodeURIComponent(id)}`, { method: "DELETE" });

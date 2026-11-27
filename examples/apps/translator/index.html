@@ -1,0 +1,46 @@
+<!doctype html>
+<html>
+<head>
+  <title>Translator</title>
+  <style>
+    body { padding: 16px; display: flex; flex-direction: column; gap: 10px; height: 100vh; }
+    .bar { display: flex; gap: 8px; align-items: center; }
+    .bar select { width: auto; flex: 1; }
+    textarea { flex: 1; resize: none; font-size: 16px; line-height: 1.5; }
+    #out { flex: 1; padding: 10px; font-size: 16px; line-height: 1.5; white-space: pre-wrap; border-radius: calc(var(--ae-radius) * .5);
+      background: rgba(var(--ae-accent-rgb), .08); border: 1px solid rgba(var(--ae-accent-rgb), .25); overflow: auto; }
+    #out.error { background: rgba(229,72,77,.1); border-color: rgba(229,72,77,.4); }
+  </style>
+</head>
+<body>
+  <div class="bar">
+    <select id="to" aria-label="Translate to"></select>
+    <button class="btn primary" id="go">Translate</button>
+  </div>
+  <textarea id="in" dir="auto" placeholder="Type or paste text…"></textarea>
+  <div id="out" dir="auto" class="dim">The translation appears here.</div>
+  <script>
+    const langs = ["English", "Hebrew", "Arabic", "Spanish", "French", "German", "Russian", "Japanese", "Chinese"];
+    const to = document.getElementById("to");
+    for (const l of langs) to.insertAdjacentHTML("beforeend", `<option>${l}</option>`);
+    if (navigator.language.startsWith("en")) to.value = "Hebrew";
+    const out = document.getElementById("out");
+    async function translate() {
+      const text = document.getElementById("in").value.trim();
+      if (!text) return;
+      const btn = document.getElementById("go");
+      btn.disabled = true; out.className = "dim"; out.textContent = "Translating…";
+      try {
+        out.textContent = await aevora.ai.complete(text, {
+          system: `Translate the user's text into ${to.value}. Reply with the translation only, no notes.`,
+        });
+        out.className = "";
+      } catch (e) {
+        out.className = "error"; out.textContent = e.message;
+      } finally { btn.disabled = false; }
+    }
+    document.getElementById("go").onclick = translate;
+    document.getElementById("in").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) translate(); });
+  </script>
+</body>
+</html>

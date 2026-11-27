@@ -1,0 +1,50 @@
+<!doctype html>
+<html>
+<head>
+  <title>Weather</title>
+  <style>
+    body { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+    form { display: flex; gap: 8px; }
+    .now { display: flex; align-items: center; gap: 16px; }
+    .now .icon { font-size: 56px; }
+    .now .temp { font-size: 44px; font-weight: 700; }
+    .week { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; text-align: center; font-size: 12px; }
+    .week div { padding: 8px 2px; border-radius: 10px; background: var(--ae-surface-soft); }
+    .week b { display: block; font-size: 18px; margin: 4px 0; }
+    #status.error { color: #ff7b72; }
+  </style>
+</head>
+<body>
+  <form id="f"><input id="city" dir="auto" placeholder="City, e.g. Tel Aviv"><button class="btn primary">Show</button></form>
+  <div id="status" class="dim"></div>
+  <div class="now" id="now" hidden><div class="icon" id="icon"></div><div><div class="temp" id="temp"></div><div class="dim" id="place"></div></div></div>
+  <div class="week" id="week"></div>
+  <script>
+    const ICONS = { 0: "☀️", 1: "🌤️", 2: "⛅", 3: "☁️", 45: "🌫️", 48: "🌫️", 51: "🌦️", 53: "🌦️", 55: "🌧️", 61: "🌧️", 63: "🌧️", 65: "🌧️", 71: "🌨️", 73: "🌨️", 75: "❄️", 80: "🌦️", 81: "🌧️", 82: "⛈️", 95: "⛈️", 96: "⛈️", 99: "⛈️" };
+    const icon = (c) => ICONS[c] || "🌡️";
+    const status = document.getElementById("status");
+    async function show(city) {
+      status.className = "dim"; status.textContent = "Loading…";
+      try {
+        const geo = await fetch(`https://geocoding-api.open-meteo.com/v1/search?count=1&name=${encodeURIComponent(city)}`).then((r) => r.json());
+        const place = geo.results && geo.results[0];
+        if (!place) throw new Error(`Couldn't find "${city}".`);
+        const w = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${place.latitude}&longitude=${place.longitude}&current=temperature_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto`).then((r) => r.json());
+        document.getElementById("now").hidden = false;
+        document.getElementById("icon").textContent = icon(w.current.weather_code);
+        document.getElementById("temp").textContent = `${Math.round(w.current.temperature_2m)}°`;
+        document.getElementById("place").textContent = `${place.name}, ${place.country || ""}`;
+        document.getElementById("week").innerHTML = w.daily.time.map((t, i) =>
+          `<div>${new Date(t).toLocaleDateString(undefined, { weekday: "short" })}<b>${icon(w.daily.weather_code[i])}</b>${Math.round(w.daily.temperature_2m_max[i])}° <span class="dim">${Math.round(w.daily.temperature_2m_min[i])}°</span></div>`).join("");
+        status.textContent = "";
+        aevora.storage.set("city", city);
+      } catch (e) {
+        status.className = "error";
+        status.textContent = e.message === "Failed to fetch" ? "Can't reach the weather service. Are you online?" : e.message;
+      }
+    }
+    document.getElementById("f").onsubmit = (e) => { e.preventDefault(); const c = document.getElementById("city").value.trim(); if (c) show(c); };
+    aevora.ready.then(async () => { const c = await aevora.storage.get("city"); if (c) { document.getElementById("city").value = c; show(c); } });
+  </script>
+</body>
+</html>

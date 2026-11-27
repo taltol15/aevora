@@ -4,10 +4,15 @@ import { createApp } from "./app.js";
 import { loadConfig, type CloudConfig } from "./config.js";
 import { openDb } from "./db.js";
 import { SyncHub } from "./sync-hub.js";
+import { StoreService, loadStoreKeys } from "./store.js";
 
 export async function startCloud(config: CloudConfig) {
   const db = await openDb(config);
-  const app = createApp(db, config);
+  const keys = loadStoreKeys(config.dataDir, config.storeKey);
+  const service = new StoreService(db, keys);
+  await service.migrate();
+  if (config.seedDir) await service.seed(config.seedDir);
+  const app = createApp(db, config, { service, keys });
   const hub = new SyncHub(db);
   const server = createAdaptorServer({ fetch: app.fetch }) as Server;
   server.on("upgrade", (req, socket, head) => {

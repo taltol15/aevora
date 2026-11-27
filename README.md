@@ -4,11 +4,13 @@
 
 Aevora has no start menu. You press <kbd>⌘/Ctrl K</kbd> (or tap **Ask Aevora**) and say what you want. The OS opens things, restyles itself, arranges your windows, or builds a live UI *surface* for you on the spot. It works in English, Hebrew, or any other language your AI provider speaks.
 
-> Status: **0.2 "Continuity"**. Milestone 1 (Core + OS shell) and Milestone 2 (Aevora ID, Cloud and Sync) are done. Aevora runs in any modern browser and installs as a PWA.
+> Status: **0.3 "Ecosystem"**. Milestones 1–3 are done: Core + OS shell; Aevora ID, Cloud and Sync; Aevora Store + app SDK. Aevora runs in any modern browser and installs as a PWA.
 
 | AI-generated surface | Aevora ID: link a device | Synced note on a phone |
 |---|---|---|
 | ![Surface](docs/screenshots/ai-surface.png) | ![Account](docs/screenshots/account.png) | ![Phone](docs/screenshots/mobile.png) |
+| **Aevora Store** | **Permissions before install** | **All apps on a phone** |
+| ![Store](docs/screenshots/store.png) | ![Permissions](docs/screenshots/app-permissions.png) | ![Apps](docs/screenshots/phone-apps.png) |
 
 ## Quick start
 
@@ -35,6 +37,8 @@ This runs PostgreSQL and the Aevora server, which serves both the OS and the API
 | `AEVORA_VAULT_KEY` | 32 random bytes, base64. Encrypts stored AI keys. Required in production |
 | `AEVORA_SHELL_DIR` | Built OS to serve at `/` (the Docker image sets this) |
 | `AEVORA_TRUST_PROXY` | Set to `1` behind a reverse proxy, so rate limits see real client addresses |
+| `AEVORA_STORE_KEY` | Ed25519 private key (PKCS#8, base64) that signs Store packages. If it isn't set, one is generated in `AEVORA_DATA_DIR`. Keep it stable: devices pin it |
+| `AEVORA_SEED_DIR` | Folder of apps to publish on startup (default: `examples/apps`; `none` to skip) |
 
 ### Aevora ID and Sync
 
@@ -45,6 +49,17 @@ Open **Settings → Account**:
 - Files, notes, theme, spaces and AI preferences then sync live across devices. Edits made offline merge when the device reconnects, including two devices editing the same note.
 - **Key vault**: under Settings → AI you can move your provider key into the vault. It is encrypted on your server and never sent back to a browser. All your devices can use it, because AI requests go through your cloud.
 
+### Aevora Store and apps
+
+Open **Store** in the dock to install apps. Each app shows what it can do before you install it, and you can turn permissions off later. Installed apps and their data sync to your other devices. On a phone, all your apps are under **⊞** in the dock.
+
+To build your own app, see **[docs/APPS.md](docs/APPS.md)**:
+
+```bash
+node packages/sdk/bin/aevora-app.mjs new my-app
+node packages/sdk/bin/aevora-app.mjs pack my-app   # then Store → Developer → Publish
+```
+
 ## Things to try
 
 - “make it feel like a calm forest at night”
@@ -53,6 +68,8 @@ Open **Settings → Account**:
 - “timer 25 minutes”
 - “open notes and terminal, then tile the windows”
 - “save this as my Work space”, then later “switch to Work”
+- “I need a habit tracker” (opens the Store; you choose whether to install)
+- “open calculator” (works for installed apps too)
 
 ## The ecosystem
 
@@ -64,7 +81,7 @@ Open **Settings → Account**:
 | **Aevora ID** | Passkeys, device linking, sessions, encrypted key vault | ✅ `apps/cloud` |
 | **Aevora Cloud** | Your own server: API, PostgreSQL, AI relay; serves the OS | ✅ `apps/cloud`, Docker |
 | **Aevora Sync** | Offline-first sync built on Yjs CRDTs | ✅ `packages/sync` + `apps/shell/src/cloud` |
-| **Aevora Store** | Apps, surfaces and themes; SDK for developers | Planned (M3) |
+| **Aevora Store** | Sandboxed apps with permissions, signed packages, publishing, SDK + CLI | ✅ `packages/sdk`, `apps/cloud`, Store app |
 | **Aevora Workspace** | Files, docs and a terminal in the cloud | Partly here (Files, Notes, Terminal) |
 | **Aevora Kernel** | A capability-based Rust microkernel for devices Aevora fully owns | Planned (M5) |
 
@@ -78,5 +95,7 @@ apps/cloud        Aevora Cloud: ID, vault, AI relay, sync hub (Hono + PostgreSQL
 packages/core     Framework-free core: themes, surfaces, actions, VFS, offline intents
 packages/ai       AI service: provider adapters (Anthropic, OpenAI, Ollama) + routing
 packages/sync     Sync document schema and wire protocol, shared by client and server
+packages/sdk      App SDK: manifest, permissions, sandbox host, signing, `aevora-app` CLI
+examples/apps     Example apps (they also fill the Store on first start)
 docs/             Architecture and roadmap
 ```

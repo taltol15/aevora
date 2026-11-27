@@ -1,0 +1,75 @@
+<!doctype html>
+<html>
+<head>
+  <title>Calculator</title>
+  <style>
+    body { display: flex; flex-direction: column; height: 100vh; padding: 14px; gap: 12px; }
+    #display { text-align: right; padding: 10px 6px; min-height: 84px; display: flex; flex-direction: column; justify-content: flex-end; }
+    #expr { color: var(--ae-text-dim); font-size: 14px; min-height: 20px; word-break: break-all; }
+    #value { font-size: 40px; font-weight: 700; font-variant-numeric: tabular-nums; word-break: break-all; }
+    .keys { flex: 1; display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+    .keys button { font-size: 18px; border-radius: calc(var(--ae-radius) * .7); border: 1px solid var(--ae-border); background: var(--ae-surface-soft); cursor: pointer; }
+    .keys button:hover { border-color: rgba(var(--ae-accent-rgb), .55); }
+    .keys .op { color: var(--ae-accent); font-weight: 700; }
+    .keys .eq { background: var(--ae-accent); color: var(--ae-on-accent); border-color: transparent; font-weight: 700; }
+    .keys .wide { grid-column: span 2; }
+  </style>
+</head>
+<body>
+  <div id="display"><div id="expr"></div><div id="value">0</div></div>
+  <div class="keys" id="keys"></div>
+  <script>
+    const layout = ["C","±","%","÷","7","8","9","×","4","5","6","−","1","2","3","+","0","."," = "];
+    const keys = document.getElementById("keys");
+    let expr = "", value = "0", fresh = true;
+    for (const k of layout) {
+      const b = document.createElement("button");
+      b.textContent = k.trim();
+      if ("÷×−+".includes(k)) b.className = "op";
+      if (k === " = ") b.className = "eq wide";
+      if (k === "0") b.className = "";
+      b.onclick = () => press(k.trim());
+      keys.appendChild(b);
+    }
+    // Apps can't use eval (the sandbox forbids it), so: a tiny precedence parser.
+    function evaluate(s) {
+      const tokens = s.replace(/×/g, "*").replace(/÷/g, "/").replace(/−/g, "-").match(/-?\d+(\.\d+)?|[+\-*/]/g) || [];
+      const nums = [], ops = [], prec = { "+": 1, "-": 1, "*": 2, "/": 2 };
+      const apply = () => { const b = nums.pop(), a = nums.pop(), o = ops.pop();
+        nums.push(o === "+" ? a + b : o === "-" ? a - b : o === "*" ? a * b : a / b); };
+      let expectNum = true;
+      for (const t of tokens) {
+        if (expectNum) { nums.push(parseFloat(t)); expectNum = false; continue; }
+        while (ops.length && prec[ops[ops.length - 1]] >= prec[t]) apply();
+        ops.push(t); expectNum = true;
+      }
+      while (ops.length) apply();
+      return nums.length === 1 ? nums[0] : NaN;
+    }
+    function fmt(n) {
+      if (!Number.isFinite(n)) return "Error";
+      return String(Math.round(n * 1e10) / 1e10);
+    }
+    function press(k) {
+      if (/\d/.test(k)) { value = fresh || value === "0" ? k : value + k; fresh = false; }
+      else if (k === ".") { if (fresh) { value = "0."; fresh = false; } else if (!value.includes(".")) value += "."; }
+      else if (k === "C") { expr = ""; value = "0"; fresh = true; }
+      else if (k === "±") { value = value.startsWith("-") ? value.slice(1) : "-" + value; }
+      else if (k === "%") { value = fmt(parseFloat(value) / 100); }
+      else if (k === "=") { if (!expr) return; const r = fmt(evaluate(expr + " " + value)); expr = ""; value = r; fresh = true; }
+      else { expr = (fresh && expr ? expr.slice(0, -2) : expr + " " + value) + " " + k; expr = expr.trim(); fresh = true; }
+      render();
+    }
+    function render() {
+      document.getElementById("expr").textContent = expr;
+      document.getElementById("value").textContent = value;
+    }
+    const map = { "*": "×", "/": "÷", "-": "−", "+": "+", "Enter": "=", "=": "=", "Escape": "C", "%": "%" };
+    window.addEventListener("keydown", (e) => {
+      if (/^[\d.]$/.test(e.key)) press(e.key);
+      else if (map[e.key]) { e.preventDefault(); press(map[e.key]); }
+      else if (e.key === "Backspace") { value = value.length > 1 ? value.slice(0, -1) : "0"; render(); }
+    });
+  </script>
+</body>
+</html>

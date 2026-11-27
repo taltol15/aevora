@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@aevora/core": "workspace:*",
+    "@aevora/sdk": "workspace:*",
     "@aevora/sync": "workspace:*",
     "@electric-sql/pglite": "0.5.16",
     "@hono/node-server": "1.19.18",

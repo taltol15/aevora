@@ -1,5 +1,6 @@
 import { THEME_PRESETS, listDir, uniqueFilePath, writeFile, type SystemAction, type SystemContext } from "@aevora/core";
-import { runIntent, type AgentEvent, type RunResult } from "@aevora/ai";
+import { runIntent, type AgentEvent, type ProviderConfig, type RunResult } from "@aevora/ai";
+import { isAppId } from "@aevora/core";
 import { useOS } from "./store";
 
 export const isMobileViewport = () => typeof window !== "undefined" && window.innerWidth < 760;
@@ -8,9 +9,19 @@ export const isMobileViewport = () => typeof window !== "undefined" && window.in
 export function executeAction(action: SystemAction): string {
   const os = useOS.getState();
   switch (action.kind) {
-    case "open_app":
-      os.openWindow(action.app);
-      return `Opened ${action.app}.`;
+    case "open_app": {
+      if (isAppId(action.app)) {
+        os.openWindow(action.app);
+        return `Opened ${action.app}.`;
+      }
+      const app = os.installed[action.app];
+      if (!app) throw new Error(`"${action.app}" isn't installed. Use open_store to find it.`);
+      os.openWindow("app", { arg: app.manifest.id });
+      return `Opened ${app.manifest.name}.`;
+    }
+    case "open_store":
+      os.openWindow("store", { arg: action.query ?? "" });
+      return action.query ? `Store opened, searching "${action.query}". The user decides whether to install.` : "Store opened.";
     case "close_windows": {
       const targets =
         action.target === "all"
@@ -58,7 +69,8 @@ export function buildContext(): SystemContext {
     device: isMobileViewport() ? "mobile" : "desktop",
     theme: os.theme,
     presets: THEME_PRESETS.map((p) => p.name),
-    windows: os.windows.map((w) => ({ id: w.id, title: w.title, app: w.app, focused: w.id === os.focusedId })),
+    windows: os.windows.map((w) => ({ id: w.id, title: w.title, app: w.app === "app" ? (w.arg ?? "app") : w.app, focused: w.id === os.focusedId })),
+    installedApps: Object.values(os.installed).map((a) => ({ id: a.manifest.id, name: a.manifest.name, description: a.manifest.description })),
     spaces: os.spaces.map((s) => s.name),
     activeSpace: os.activeSpace,
     notes: listDir(os.vfs, "/Notes")
@@ -68,6 +80,15 @@ export function buildContext(): SystemContext {
   };
 }
 
+/** The AI config to use right now: through the Aevora Cloud vault relay when enabled. */
+export function aiConfigForRequests(): ProviderConfig {
+  const os = useOS.getState();
+  const vaulted = os.ai.useVault && os.account && (os.ai.provider === "anthropic" || os.ai.provider === "openai");
+  return vaulted
+    ? { ...os.ai, apiKey: undefined, relay: { baseUrl: `${location.origin}/api/ai`, token: os.account!.token } }
+    : os.ai;
+}
+
 /** Send a user intent through the system AI service. Used by the intent bar, terminal and surface buttons. */
 export async function submitIntent(
   input: string,
@@ -75,11 +96,8 @@ export async function submitIntent(
   signal?: AbortSignal,
 ): Promise<RunResult> {
   const os = useOS.getState();
-  const vaulted = os.ai.useVault && os.account && (os.ai.provider === "anthropic" || os.ai.provider === "openai");
   const result = await runIntent({
-    config: vaulted
-      ? { ...os.ai, apiKey: undefined, relay: { baseUrl: `${location.origin}/api/ai`, token: os.account!.token } }
-      : os.ai,
+    config: aiConfigForRequests(),
     input,
     context: buildContext(),
     history: os.history,

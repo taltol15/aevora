@@ -12,15 +12,20 @@ export const BUILTIN_APPS = [
   { id: "notes", name: "Notes", icon: "📝", description: "Write and keep notes" },
   { id: "files", name: "Files", icon: "📁", description: "Browse the Aevora file system" },
   { id: "terminal", name: "Terminal", icon: "⌨️", description: "Aevora shell" },
+  { id: "store", name: "Store", icon: "🛍️", description: "Discover, install and publish apps" },
   { id: "settings", name: "Settings", icon: "⚙️", description: "AI provider, appearance, spaces" },
 ] as const;
 
 export type AppId = (typeof BUILTIN_APPS)[number]["id"];
 export const APP_IDS = BUILTIN_APPS.map((a) => a.id) as AppId[];
 export const isAppId = (v: unknown): v is AppId => typeof v === "string" && (APP_IDS as string[]).includes(v);
+/** Ids of installed apps look like "dev.aevora.calculator". */
+export const isInstalledAppId = (v: unknown): v is string =>
+  typeof v === "string" && /^[a-z][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*){2,}$/.test(v);
 
 export type SystemAction =
-  | { kind: "open_app"; app: AppId }
+  | { kind: "open_app"; app: string }
+  | { kind: "open_store"; query?: string }
   | { kind: "close_windows"; target: "all" | "focused" | AppId }
   | { kind: "arrange_windows"; layout: "tile" | "cascade" }
   | { kind: "set_theme"; patch: Partial<Theme> }
@@ -38,6 +43,7 @@ export interface SystemContext {
   theme: Theme;
   presets: string[];
   windows: { id: string; title: string; app: string; focused: boolean }[];
+  installedApps: { id: string; name: string; description: string }[];
   spaces: string[];
   activeSpace: string | null;
   notes: { title: string; preview: string }[];
@@ -55,11 +61,24 @@ const HEX_PATTERN = "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$";
 export const SYSTEM_TOOLS: ToolDefinition[] = [
   {
     name: "open_app",
-    description: "Open a built-in Aevora app in a new window (or focus it if already open).",
+    description:
+      `Open an app (or focus it if already open). Built-in apps: ${APP_IDS.join(", ")}. ` +
+      "Installed apps are opened by their id from installedApps in the system context.",
     input_schema: {
       type: "object",
-      properties: { app: { type: "string", enum: APP_IDS } },
+      properties: { app: { type: "string", description: "A built-in app name or an installed app id" } },
       required: ["app"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "open_store",
+    description:
+      "Open the Aevora Store, optionally searching for apps. Use this when the user wants an app they " +
+      "don't have. You can't install apps yourself: the user reviews permissions and installs.",
+    input_schema: {
+      type: "object",
+      properties: { query: { type: "string", description: "What to search for" } },
       additionalProperties: false,
     },
   },

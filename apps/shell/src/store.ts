@@ -5,8 +5,24 @@ import {
   type AppId, type Theme, type VfsTree, type WidgetSpec,
 } from "@aevora/core";
 import type { ProviderConfig, Turn } from "@aevora/ai";
+import type { AnyPermission, AppManifest } from "@aevora/sdk";
 
-export type WindowApp = AppId | "surface";
+export type WindowApp = AppId | "surface" | "app";
+
+export interface InstalledApp {
+  manifest: AppManifest;
+  html: string;
+  digest: string;
+  /** Store signature (absent for sideloaded apps). */
+  signature?: string;
+  source: "store" | "sideload";
+  /** Permissions the user approved. */
+  granted: AnyPermission[];
+  installedAt: number;
+}
+
+/** Per-app key/value data (aevora.storage), synced. */
+export type AppData = Record<string, Record<string, unknown>>;
 
 export interface WindowState {
   id: string;
@@ -58,6 +74,10 @@ interface OSState {
   booted: boolean;
   account: Account | null;
   syncStatus: SyncStatus;
+  installed: Record<string, InstalledApp>;
+  appData: AppData;
+  /** The Store's signing key as first seen on this device (not synced). */
+  trustedStoreKey: string | null;
 
   setTheme: (patch: Partial<Theme>) => void;
   applyPreset: (name: string) => boolean;
@@ -79,6 +99,10 @@ interface OSState {
   setBooted: () => void;
   setAccount: (account: Account | null) => void;
   setSyncStatus: (status: SyncStatus) => void;
+  installApp: (app: InstalledApp) => void;
+  uninstallApp: (id: string) => void;
+  setAppData: (appId: string, key: string, value: unknown) => void;
+  setTrustedStoreKey: (key: string) => void;
 }
 
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -96,6 +120,7 @@ const APP_SIZES: Partial<Record<WindowApp, [number, number]>> = {
   files: [700, 480],
   terminal: [680, 420],
   settings: [720, 560],
+  store: [860, 600],
   surface: [460, 580],
 };
 
@@ -124,6 +149,9 @@ export const useOS = create<OSState>()(
       booted: false,
       account: null,
       syncStatus: "signed-out",
+      installed: {},
+      appData: {},
+      trustedStoreKey: null,
 
       setTheme: (patch) => set((s) => ({ theme: sanitizeTheme(patch, s.theme) })),
 
@@ -136,17 +164,24 @@ export const useOS = create<OSState>()(
 
       openWindow: (app, opts = {}) => {
         const s = get();
-        // Built-in apps are single-instance (except Notes opened on a specific file).
-        if (app !== "surface" && !opts.arg) {
-          const existing = s.windows.find((w) => w.app === app);
-          if (existing) {
-            get().focusWindow(existing.id);
-            get().updateWindow(existing.id, { minimized: false });
-            return existing.id;
-          }
+        // Apps are single-instance. Notes opens one window per file; the Store
+        // reuses its window and just takes the new search.
+        const existing =
+          app === "app"
+            ? s.windows.find((w) => w.app === "app" && w.arg === opts.arg)
+            : app === "surface" || (app === "notes" && opts.arg)
+              ? undefined
+              : s.windows.find((w) => w.app === app);
+        if (existing) {
+          get().focusWindow(existing.id);
+          get().updateWindow(existing.id, { minimized: false, ...(app === "store" && opts.arg !== undefined ? { arg: opts.arg } : {}) });
+          return existing.id;
         }
         const meta = BUILTIN_APPS.find((a) => a.id === app);
-        const [dw, dh] = APP_SIZES[app] ?? [600, 440];
+        const installedApp = app === "app" && opts.arg ? s.installed[opts.arg] : undefined;
+        const [dw, dh] = installedApp
+          ? [installedApp.manifest.window?.width ?? 520, installedApp.manifest.window?.height ?? 420]
+          : (APP_SIZES[app] ?? [600, 440]);
         const { vw, vh } = viewport();
         const w = Math.min(dw, vw - 40);
         const h = Math.min(dh, vh - TOPBAR_H - DOCK_SPACE - 20);
@@ -157,8 +192,8 @@ export const useOS = create<OSState>()(
         const z = s.zCounter + 1;
         const win: WindowState = {
           id, app,
-          title: opts.surface?.title ?? meta?.name ?? "Window",
-          icon: opts.surface?.icon ?? meta?.icon ?? "✦",
+          title: opts.surface?.title ?? installedApp?.manifest.name ?? meta?.name ?? "Window",
+          icon: opts.surface?.icon ?? installedApp?.manifest.icon ?? meta?.icon ?? "✦",
           x, y, w, h, z,
           minimized: false, maximized: false,
           ...opts,
@@ -267,6 +302,23 @@ export const useOS = create<OSState>()(
       setBooted: () => set({ booted: true }),
       setAccount: (account) => set({ account, ...(account ? {} : { syncStatus: "signed-out" as const }) }),
       setSyncStatus: (syncStatus) => set({ syncStatus }),
+      installApp: (app) => set((s) => ({ installed: { ...s.installed, [app.manifest.id]: app } })),
+      uninstallApp: (id) =>
+        set((s) => {
+          const installed = { ...s.installed };
+          delete installed[id];
+          const appData = { ...s.appData };
+          delete appData[id];
+          return { installed, appData, windows: s.windows.filter((w) => !(w.app === "app" && w.arg === id)) };
+        }),
+      setAppData: (appId, key, value) =>
+        set((s) => {
+          const current = { ...(s.appData[appId] ?? {}) };
+          if (value === undefined) delete current[key];
+          else current[key] = value;
+          return { appData: { ...s.appData, [appId]: current } };
+        }),
+      setTrustedStoreKey: (trustedStoreKey) => set({ trustedStoreKey }),
     }),
     {
       name: "aevora-os",
@@ -283,6 +335,9 @@ export const useOS = create<OSState>()(
         history: s.history,
         booted: s.booted,
         account: s.account,
+        installed: s.installed,
+        appData: s.appData,
+        trustedStoreKey: s.trustedStoreKey,
       }),
     },
   ),

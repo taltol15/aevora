@@ -6,7 +6,7 @@ const PILLARS = [
   ["ID", "Passkeys, device linking, an encrypted key vault"],
   ["Sync", "Files, look and spaces follow you, even offline"],
   ["Cloud", "Your own server: one command with Docker"],
-  ["Store", "Apps, surfaces and themes"],
+  ["Store", "Sandboxed apps with clear permissions"],
   ["Workspace", "Files, docs and a terminal anywhere"],
   ["Kernel", "A Rust microkernel (in planning)"],
 ];
@@ -37,7 +37,7 @@ export function WelcomeApp() {
           </div>
         ))}
       </div>
-      <p className="ae-dim welcome-foot">Aevora OS 0.2 “Continuity” · runs in any modern browser, on any device.</p>
+      <p className="ae-dim welcome-foot">Aevora OS 0.3 “Ecosystem” · runs in any modern browser, on any device.</p>
     </div>
   );
 }

@@ -12,8 +12,9 @@ import type { ProviderConfig } from "@aevora/ai";
 import {
   Y, SYNC_FILES_ORIGIN_LOCAL, applyFilesDiff, encodeSyncStep1, encodeUpdate, handleMessage, hasState,
   mergeMissingFiles, readFiles, readSetting, readSpaces, writeSetting, writeSpaces,
+  readApps, writeApps, readAppData, applyAppDataDiff,
 } from "./sync-shared";
-import { useOS, type Space } from "../store";
+import { useOS, type InstalledApp, type Space } from "../store";
 import { API_BASE } from "./api";
 
 const LOCAL = SYNC_FILES_ORIGIN_LOCAL;
@@ -140,7 +141,17 @@ export class SyncEngine {
   private joinAccount() {
     const s = useOS.getState();
     if (hasState(this.doc)) {
-      this.doc.transact(() => mergeMissingFiles(this.doc, s.vfs), LOCAL);
+      this.doc.transact(() => {
+        mergeMissingFiles(this.doc, s.vfs);
+        // Keep apps installed on this device that the account doesn't have yet.
+        const accountApps = readApps<InstalledApp>(this.doc);
+        const missing = Object.fromEntries(Object.entries(s.installed).filter(([id]) => !(id in accountApps)));
+        if (Object.keys(missing).length) {
+          writeApps(this.doc, { ...accountApps, ...missing });
+          const data = Object.fromEntries(Object.entries(s.appData).filter(([id]) => id in missing));
+          applyAppDataDiff(this.doc, {}, data);
+        }
+      }, LOCAL);
       this.adoptDocument();
     } else {
       this.doc.transact(() => {
@@ -148,6 +159,8 @@ export class SyncEngine {
         writeSetting(this.doc, "theme", s.theme);
         writeSetting(this.doc, "ai", syncedAI(s.ai));
         writeSpaces(this.doc, s.spaces);
+        writeApps(this.doc, s.installed);
+        applyAppDataDiff(this.doc, {}, s.appData);
       }, LOCAL);
     }
     this.bind();
@@ -159,9 +172,14 @@ export class SyncEngine {
     const theme = readSetting<Theme>(this.doc, "theme");
     const ai = readSetting<SyncedAI>(this.doc, "ai");
     const spaces = readSpaces<Space>(this.doc);
+    const installed = readApps<InstalledApp>(this.doc);
     this.applyingRemote = true;
     try {
       useOS.setState({
+        installed,
+        appData: readAppData(this.doc),
+        // Close windows of apps that were uninstalled on another device.
+        windows: s.windows.filter((w) => w.app !== "app" || (w.arg !== undefined && w.arg in installed)),
         vfs: readFiles(this.doc),
         theme: theme ? sanitizeTheme(theme, s.theme) : s.theme,
         spaces,
@@ -189,12 +207,17 @@ export class SyncEngine {
     this.bound = true;
     this.unsubscribe = useOS.subscribe((s, prev) => {
       if (this.applyingRemote) return;
-      if (s.vfs === prev.vfs && s.theme === prev.theme && s.spaces === prev.spaces && s.ai === prev.ai) return;
+      if (
+        s.vfs === prev.vfs && s.theme === prev.theme && s.spaces === prev.spaces && s.ai === prev.ai &&
+        s.installed === prev.installed && s.appData === prev.appData
+      ) return;
       this.doc.transact(() => {
         if (s.vfs !== prev.vfs) applyFilesDiff(this.doc, prev.vfs, s.vfs);
         if (s.theme !== prev.theme) writeSetting(this.doc, "theme", s.theme);
         if (s.spaces !== prev.spaces) writeSpaces(this.doc, s.spaces);
         if (s.ai !== prev.ai) writeSetting(this.doc, "ai", syncedAI(s.ai));
+        if (s.installed !== prev.installed) writeApps(this.doc, s.installed);
+        if (s.appData !== prev.appData) applyAppDataDiff(this.doc, prev.appData, s.appData);
       }, LOCAL);
     });
   }

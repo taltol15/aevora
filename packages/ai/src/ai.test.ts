@@ -8,6 +8,7 @@ const context: SystemContext = {
   theme: DEFAULT_THEME,
   presets: ["Aurora"],
   windows: [],
+  installedApps: [{ id: "dev.aevora.calculator", name: "Calculator", description: "" }],
   spaces: [],
   activeSpace: null,
   notes: [],
@@ -26,6 +27,12 @@ describe("runIntent", () => {
     });
     expect(done).toEqual([{ kind: "open_app", app: "notes" }]);
     expect(r.provider).toBe("local");
+  });
+
+  it("opens installed apps by name offline", async () => {
+    const done: SystemAction[] = [];
+    await runIntent({ config: { provider: "local" }, input: "open calculator", context, execute: (a) => (done.push(a), "ok") });
+    expect(done).toEqual([{ kind: "open_app", app: "dev.aevora.calculator" }]);
   });
 
   it("drives an OpenAI-compatible tool loop and validates calls", async () => {

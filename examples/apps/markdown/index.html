@@ -1,0 +1,76 @@
+<!doctype html>
+<html>
+<head>
+  <title>Markdown Reader</title>
+  <style>
+    body { display: flex; height: 100vh; }
+    nav { width: 210px; flex: none; border-inline-end: 1px solid var(--ae-border); padding: 10px; overflow: auto; }
+    nav button { display: block; width: 100%; text-align: start; border: 0; background: none; padding: 7px 9px; border-radius: 8px; cursor: pointer; }
+    nav button:hover { background: var(--ae-surface-soft); }
+    nav button.on { background: rgba(var(--ae-accent-rgb), .18); }
+    nav .dir { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--ae-text-dim); margin: 10px 9px 4px; }
+    article { flex: 1; overflow: auto; padding: 24px 32px; max-width: 760px; line-height: 1.65; }
+    article h1, article h2, article h3 { line-height: 1.25; margin: 1.2em 0 .4em; }
+    article h1 { font-size: 26px; margin-top: 0; }
+    article code { background: var(--ae-surface-soft); padding: 1px 5px; border-radius: 5px; font-size: .92em; }
+    article pre { background: var(--ae-surface-soft); padding: 12px; border-radius: 8px; overflow: auto; }
+    article blockquote { margin: 0; padding-inline-start: 14px; border-inline-start: 3px solid var(--ae-accent); color: var(--ae-text-dim); }
+    article a { color: var(--ae-accent); }
+  </style>
+</head>
+<body>
+  <nav id="nav"></nav>
+  <article id="doc" dir="auto"><p class="dim">Pick a document.</p></article>
+  <script>
+    const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    function inline(s) {
+      return esc(s)
+        .replace(/`([^`]+)`/g, "<code>$1</code>")
+        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+        .replace(/\*([^*]+)\*/g, "<em>$1</em>");
+    }
+    // A small Markdown renderer: headings, lists, quotes, code blocks, paragraphs.
+    function render(md) {
+      const out = []; let list = null, code = null, para = [];
+      const flush = () => { if (para.length) { out.push(`<p>${inline(para.join(" "))}</p>`); para = []; }
+        if (list) { out.push(`</${list}>`); list = null; } };
+      for (const line of md.split("\n")) {
+        if (code !== null) { if (line.startsWith("```")) { out.push(`<pre><code>${esc(code)}</code></pre>`); code = null; } else code += line + "\n"; continue; }
+        if (line.startsWith("```")) { flush(); code = ""; continue; }
+        let m;
+        if ((m = /^(#{1,3})\s+(.*)/.exec(line))) { flush(); out.push(`<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`); }
+        else if ((m = /^\s*([-*]|\d+\.)\s+(.*)/.exec(line))) {
+          const tag = /\d/.test(m[1]) ? "ol" : "ul";
+          if (para.length) { out.push(`<p>${inline(para.join(" "))}</p>`); para = []; }
+          if (list !== tag) { if (list) out.push(`</${list}>`); out.push(`<${tag}>`); list = tag; }
+          out.push(`<li>${inline(m[2])}</li>`);
+        }
+        else if ((m = /^>\s?(.*)/.exec(line))) { flush(); out.push(`<blockquote>${inline(m[1])}</blockquote>`); }
+        else if (!line.trim()) flush();
+        else { if (list) { out.push(`</${list}>`); list = null; } para.push(line.trim()); }
+      }
+      flush();
+      return out.join("\n");
+    }
+    async function open(path, btn) {
+      document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("on", b === btn));
+      document.getElementById("doc").innerHTML = render(await aevora.files.read(path));
+      aevora.window.setTitle(path.split("/").pop().replace(/\.md$/, ""));
+    }
+    async function walk(dir, nav) {
+      for (const e of await aevora.files.list(dir)) {
+        if (e.type === "dir") { nav.insertAdjacentHTML("beforeend", `<div class="dir"></div>`); nav.lastChild.textContent = e.name; await walk(e.path, nav); }
+        else if (/\.(md|txt)$/.test(e.name)) {
+          const b = document.createElement("button"); b.dir = "auto"; b.textContent = e.name.replace(/\.md$/, "");
+          b.onclick = () => open(e.path, b); nav.appendChild(b);
+        }
+      }
+    }
+    aevora.ready.then(async () => {
+      const nav = document.getElementById("nav");
+      await walk("/", nav);
+      const first = nav.querySelector("button"); if (first) first.click();
+    });
+  </script>
+</body>
+</html>

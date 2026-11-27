@@ -1,0 +1,11 @@
+{
+  "id": "dev.aevora.calculator",
+  "name": "Calculator",
+  "version": "1.0.0",
+  "icon": "🧮",
+  "description": "A clean calculator with keyboard support. Needs no permissions at all.",
+  "category": "utilities",
+  "author": "Aevora",
+  "permissions": [],
+  "window": { "width": 320, "height": 460 }
+}

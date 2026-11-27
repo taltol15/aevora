@@ -43,7 +43,7 @@
 |---|---|
 | **M1: Genesis** ✅ | Core, shell, intent bar, generative surfaces, natural-language theming, spaces, BYOK AI, offline engine, PWA |
 | **M2: Continuity** ✅ | Aevora ID (passkeys, device linking, sessions, encrypted key vault), Aevora Cloud (Hono + PostgreSQL, AI relay, Docker), Aevora Sync (Yjs CRDTs; files, theme, spaces and AI preferences sync live and offline-first) |
-| **M3: Ecosystem** | App SDK (sandboxed iframes / WASM + capability permissions), Aevora Store (apps, surfaces, themes), signed packages |
+| **M3: Ecosystem** ✅ | App SDK (manifest, permissions, `aevora` API, CLI), sandboxed app runtime, Aevora Store (publish, browse, signed packages), installed apps + app data sync |
 | **M4: Aevora AI** | Managed AI service (no key needed), model routing, usage tiers, on-device small models, natural-language automations ("when I connect to work Wi-Fi, open my Work space") |
 | **M5: Aevora Kernel** | Capability-based Rust microkernel: QEMU first, then x86-64 PCs and Raspberry Pi. It hosts the same Core API, so the shell and apps run unchanged |
 
@@ -63,6 +63,26 @@
 - **Identity.** Passkeys (WebAuthn, discoverable credentials) handle sign-up and sign-in. Device linking uses a one-time 8-character code that expires after 5 minutes, can be claimed once, and is rate-limited per IP. Sessions are random 256-bit tokens; only their SHA-256 is stored. A device signed out elsewhere is disconnected from sync within a minute.
 - **Sync model.** Each user has one Yjs document: `files` (Y.Map of Y.Text, so concurrent edits merge per character), `settings` (theme, AI preferences) and `spaces`. Open windows are per device on purpose. Each device keeps the document in IndexedDB, so offline edits persist and merge on reconnect. On a device's first sign-in, the account's state is adopted, and local notes the account doesn't have are added to it.
 - **Vault and relay.** Keys are encrypted with AES-256-GCM, with associated data `user:provider`, so one row's ciphertext can't be moved to another. Browsers can write keys and see a 4-character hint, but can never read them back. AI requests carry the Aevora session token; the relay replaces it with the real key and forwards only an allowlist of headers.
+
+## Apps and the Store (M3)
+
+```
+ ┌──────────── Aevora OS (trusted) ─────────────┐
+ │ AppHost: createHostHandler(manifest, granted)│◄── MessagePort ──┐
+ │   storage · files · notify · ai · window     │                  │
+ └──────────────────────────────────────────────┘   ┌──────────────┴──────────────┐
+                                                    │ iframe sandbox=allow-scripts │
+                                                    │ opaque origin + strict CSP   │
+                                                    │ app HTML + window.aevora     │
+                                                    └──────────────────────────────┘
+```
+
+- **Package:** `{format, manifest, html}`. The digest is SHA-256 over canonical JSON. The Store signs the digest with Ed25519. The OS pins the Store key the first time it sees it, verifies the signature on install and before each launch, and also checks the recorded digest.
+- **Permissions** are checked twice: the method must need a permission the manifest declares, and the user must have it granted. Granting a permission the manifest doesn't declare has no effect.
+- **Transport:** right after the app's document loads, the OS hands the app's `srcdoc` one `MessagePort`, gated by a random nonce. Window `postMessage` is never trusted. If the frame loads a second time (the app navigated away), the OS stops the app.
+- **Limits:** 64 KB per storage value, 1 MB per app, 1 MB per file write, 20 AI calls and 10 notifications per minute.
+- **Sync:** installed apps live in the user's document (`apps`), and app data per key (`appdata`). An app installed on the laptop appears on the phone, and two devices changing different keys both keep their change.
+- **Known limit:** CSP can't block navigation, so an app could still put data into a URL it navigates to, at the moment it is stopped. Apps without the `files.read` permission have little to leak this way.
 
 ## Security notes
 

@@ -1,0 +1,11 @@
+{
+  "id": "dev.aevora.translator",
+  "name": "Translator",
+  "version": "1.0.0",
+  "icon": "🌍",
+  "description": "Translate between Hebrew, English, Arabic, Spanish, French and more, using your Aevora AI.",
+  "category": "learning",
+  "author": "Aevora",
+  "permissions": ["ai"],
+  "window": { "width": 560, "height": 440 }
+}

@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 export interface CloudConfig {
   port: number;
@@ -18,6 +19,10 @@ export interface CloudConfig {
   upstream: { anthropic: string; openai: string };
   /** Trust X-Forwarded-For (only behind a reverse proxy you control). */
   trustProxy: boolean;
+  /** Ed25519 private key (PKCS#8 DER, base64) that signs Store packages. */
+  storeKey?: string;
+  /** Folder of example apps published to the Store on startup. */
+  seedDir?: string;
 }
 
 function loadVaultKey(dataDir: string, fromEnv?: string): Buffer {
@@ -56,6 +61,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
       openai: env.AEVORA_UPSTREAM_OPENAI ?? "https://api.openai.com/v1",
     },
     trustProxy: env.AEVORA_TRUST_PROXY === "1",
+    storeKey: env.AEVORA_STORE_KEY || undefined,
+    seedDir: env.AEVORA_SEED_DIR === "none" ? undefined
+      : env.AEVORA_SEED_DIR ? resolve(env.AEVORA_SEED_DIR)
+      : fileURLToPath(new URL("../../../examples/apps", import.meta.url)),
     ...overrides,
   };
 }

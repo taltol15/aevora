@@ -12,6 +12,7 @@
   "dependencies": {
     "@aevora/ai": "workspace:*",
     "@aevora/core": "workspace:*",
+    "@aevora/sdk": "workspace:*",
     "@aevora/sync": "workspace:*",
     "@simplewebauthn/browser": "14.0.0",
     "react": "19.2.9",

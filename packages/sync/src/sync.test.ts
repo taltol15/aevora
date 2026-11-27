@@ -4,6 +4,7 @@ import { seedTree, writeFile, removePath } from "@aevora/core";
 import {
   applyFilesDiff, encodeSyncStep1, encodeUpdate, handleMessage, mergeMissingFiles,
   readFiles, readSpaces, readSetting, setText, writeSetting, writeSpaces, hasState,
+  readApps, writeApps, readAppData, applyAppDataDiff,
 } from "./index.js";
 
 /** Connect two docs in memory through the real wire protocol. */
@@ -95,5 +96,29 @@ describe("settings and spaces", () => {
     doc.on("update", () => updates++);
     writeSetting(doc, "ai", { provider: "local" });
     expect(updates).toBe(0);
+  });
+});
+
+describe("apps", () => {
+  it("syncs installed apps and merges app data per key", () => {
+    const laptop = new Y.Doc();
+    const phone = new Y.Doc();
+    link(laptop, phone);
+    laptop.transact(() => writeApps(laptop, { "dev.aevora.habits": { version: "1.0.0" } }));
+    expect(readApps(phone)).toEqual({ "dev.aevora.habits": { version: "1.0.0" } });
+    expect(hasState(phone)).toBe(true);
+
+    const base = { "dev.aevora.habits": { theme: "a" } };
+    laptop.transact(() => applyAppDataDiff(laptop, {}, base));
+    expect(readAppData(phone)).toEqual(base);
+
+    // Each device changes a different key of the same app.
+    laptop.transact(() => applyAppDataDiff(laptop, base, { "dev.aevora.habits": { theme: "a", habits: [1] } }));
+    phone.transact(() => applyAppDataDiff(phone, base, { "dev.aevora.habits": { theme: "b" } }));
+    expect(readAppData(laptop)).toEqual({ "dev.aevora.habits": { theme: "b", habits: [1] } });
+    expect(readAppData(phone)).toEqual(readAppData(laptop));
+
+    phone.transact(() => writeApps(phone, {}));
+    expect(readApps(laptop)).toEqual({});
   });
 });

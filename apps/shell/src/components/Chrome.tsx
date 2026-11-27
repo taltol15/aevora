@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { BUILTIN_APPS } from "@aevora/core";
 import { providerInfo } from "@aevora/ai";
 import { useOS } from "../store";
@@ -62,6 +63,9 @@ export function Dock({ mobile }: { mobile: boolean }) {
   const updateWindow = useOS((s) => s.updateWindow);
   const setIntentOpen = useOS((s) => s.setIntentOpen);
   const surfaces = windows.filter((w) => w.app === "surface");
+  const [launcher, setLauncher] = useState(false);
+  const installed = useOS((s) => s.installed);
+  const installedApps = Object.values(installed).sort((a, b) => a.installedAt - b.installedAt).slice(0, 8);
 
   const launch = (app: (typeof BUILTIN_APPS)[number]["id"]) => {
     const running = windows.filter((w) => w.app === app);
@@ -86,17 +90,69 @@ export function Dock({ mobile }: { mobile: boolean }) {
       {apps.slice(half).map((a) => (
         <DockItem key={a.id} icon={a.icon} label={a.name} running={windows.some((w) => w.app === a.id)} onClick={() => launch(a.id)} />
       ))}
-      {surfaces.length > 0 && <div className="ae-dock-sep" />}
-      {surfaces.slice(-4).map((w) => (
-        <DockItem key={w.id} icon={w.icon} label={w.title} running onClick={() => focusWindow(w.id)} />
+      {installedApps.length > 0 && <div className="ae-dock-sep ae-dock-extra" />}
+      {installedApps.map((a) => (
+        <DockItem
+          extra
+          key={a.manifest.id}
+          icon={a.manifest.icon}
+          label={a.manifest.name}
+          running={windows.some((w) => w.app === "app" && w.arg === a.manifest.id)}
+          onClick={() => {
+            const w = windows.find((x) => x.app === "app" && x.arg === a.manifest.id);
+            if (w) focusWindow(w.id);
+            else openWindow("app", { arg: a.manifest.id });
+          }}
+        />
       ))}
+      {surfaces.length > 0 && <div className="ae-dock-sep ae-dock-extra" />}
+      {surfaces.slice(-4).map((w) => (
+        <DockItem key={w.id} icon={w.icon} label={w.title} running onClick={() => focusWindow(w.id)} extra />
+      ))}
+      <button className="ae-dock-item ae-dock-apps" aria-label="All apps" data-label="All apps" onClick={() => setLauncher(true)}>
+        <span className="ae-dock-icon">⊞</span>
+      </button>
+      {launcher && createPortal(<Launcher onClose={() => setLauncher(false)} />, document.body)}
     </nav>
   );
 }
 
-function DockItem({ icon, label, running, onClick }: { icon: string; label: string; running: boolean; onClick: () => void }) {
+/** Every app in one grid, built-in and installed. The way to reach apps on a phone. */
+function Launcher({ onClose }: { onClose: () => void }) {
+  const installed = useOS((s) => s.installed);
+  const openWindow = useOS((s) => s.openWindow);
+  const [q, setQ] = useState("");
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  const items = [
+    ...BUILTIN_APPS.map((a) => ({ key: a.id, name: a.name, icon: a.icon, open: () => openWindow(a.id) })),
+    ...Object.values(installed)
+      .sort((a, b) => a.manifest.name.localeCompare(b.manifest.name))
+      .map((a) => ({ key: a.manifest.id, name: a.manifest.name, icon: a.manifest.icon, open: () => openWindow("app", { arg: a.manifest.id }) })),
+  ].filter((i) => !q.trim() || i.name.toLowerCase().includes(q.trim().toLowerCase()));
   return (
-    <button className="ae-dock-item" onClick={onClick} aria-label={label} data-label={label}>
+    <div className="ae-launcher" role="dialog" aria-label="All apps" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="ae-launcher-inner">
+        <input id="launcher-search" dir="auto" autoFocus value={q} placeholder="Find an app…" onChange={(e) => setQ(e.target.value)} />
+        <div className="ae-launcher-grid">
+          {items.map((i) => (
+            <button key={i.key} className="ae-launcher-item" onClick={() => { i.open(); onClose(); }}>
+              <span className="store-icon big">{i.icon}</span>
+              <span dir="auto">{i.name}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DockItem({ icon, label, running, onClick, extra }: { icon: string; label: string; running: boolean; onClick: () => void; extra?: boolean }) {
+  return (
+    <button className={`ae-dock-item ${extra ? "ae-dock-extra" : ""}`} onClick={onClick} aria-label={label} data-label={label}>
       <span className="ae-dock-icon">{icon}</span>
       {running && <span className="ae-dock-dot" />}
     </button>

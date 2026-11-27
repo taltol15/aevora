@@ -1,7 +1,7 @@
 {
   "name": "aevora",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Aevora — a cloud-native, AI-native operating system",
   "type": "module",
   "scripts": {

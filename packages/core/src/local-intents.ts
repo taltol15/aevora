@@ -3,7 +3,7 @@
  * network and no AI provider, so Aevora is useful from the first boot. When a
  * cloud or local model is configured, it handles everything this can't.
  */
-import type { AppId, SystemAction } from "./system.js";
+import type { SystemAction } from "./system.js";
 import { THEME_PRESETS } from "./theme.js";
 
 export interface LocalIntentResult {
@@ -13,12 +13,13 @@ export interface LocalIntentResult {
   understood: boolean;
 }
 
-const APP_WORDS: [RegExp, AppId][] = [
+const APP_WORDS: [RegExp, string][] = [
   [/\b(notes?|notepad)\b|פתק(ים)?|רשימות/i, "notes"],
   [/\b(files?|finder|explorer)\b|קבצים|קובץ/i, "files"],
   [/\b(terminal|shell|console)\b|טרמינל|מסוף/i, "terminal"],
   [/\b(settings|preferences|config)\b|הגדרות/i, "settings"],
   [/\b(welcome|about|intro)\b|ברוכים|אודות/i, "welcome"],
+  [/\b(store|app ?store|apps)\b|חנות|אפליקציות/i, "store"],
 ];
 
 const PRESET_WORDS: [RegExp, string][] = [
@@ -44,7 +45,7 @@ const COLOR_WORDS: [RegExp, string][] = [
 const has = (s: string, re: RegExp) => re.test(s);
 const isHebrew = (s: string) => /[֐-׿]/.test(s);
 
-export function parseLocalIntent(input: string): LocalIntentResult {
+export function parseLocalIntent(input: string, installed: { id: string; name: string }[] = []): LocalIntentResult {
   const s = input.trim();
   const he = isHebrew(s);
   const t = (en: string, hebrew: string) => (he ? hebrew : en);
@@ -106,8 +107,15 @@ export function parseLocalIntent(input: string): LocalIntentResult {
 
   // Open apps
   if (has(s, /\b(open|launch|show|start)\b|פתח|תפתח|הפעל|תראה/i) || s.split(/\s+/).length === 1) {
+    const lower = s.toLowerCase();
+    for (const app of installed) {
+      if (app.name.length > 2 && lower.includes(app.name.toLowerCase())) {
+        actions.push({ kind: "open_app", app: app.id });
+        done.push(t(`opened ${app.name}`, `נפתח ${app.name}`));
+      }
+    }
     for (const [re, app] of APP_WORDS) {
-      if (re.test(s) && !(app === "terminal" && has(s, /theme|ערכת|נושא|מראה/i))) {
+      if (re.test(s) && !(app === "terminal" && has(s, /theme|ערכת|נושא|מראה/i)) && !actions.some((a) => a.kind === "open_app")) {
         actions.push({ kind: "open_app", app });
         done.push(t(`opened ${app}`, `נפתח ${app}`));
       }

@@ -1,0 +1,11 @@
+{
+  "id": "dev.aevora.habits",
+  "name": "Habits",
+  "version": "1.0.0",
+  "icon": "🌱",
+  "description": "Track daily habits over the last 7 days. Check one off on your phone and it shows on your laptop.",
+  "category": "lifestyle",
+  "author": "Aevora",
+  "permissions": ["storage"],
+  "window": { "width": 520, "height": 420 }
+}

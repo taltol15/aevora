@@ -1,0 +1,11 @@
+{
+  "id": "dev.aevora.focus",
+  "name": "Focus",
+  "version": "1.0.0",
+  "icon": "🍅",
+  "description": "A focus timer in 25-minute rounds. Counts your sessions for today and syncs them across devices.",
+  "category": "productivity",
+  "author": "Aevora",
+  "permissions": ["storage", "notifications"],
+  "window": { "width": 360, "height": 440 }
+}

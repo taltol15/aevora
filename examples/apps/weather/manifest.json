@@ -1,0 +1,11 @@
+{
+  "id": "dev.aevora.weather",
+  "name": "Weather",
+  "version": "1.0.0",
+  "icon": "⛅",
+  "description": "Current weather and the week ahead for any city. Connects only to the free Open-Meteo service.",
+  "category": "lifestyle",
+  "author": "Aevora",
+  "permissions": ["storage", "network:api.open-meteo.com", "network:geocoding-api.open-meteo.com"],
+  "window": { "width": 440, "height": 460 }
+}

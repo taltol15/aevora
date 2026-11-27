@@ -11,7 +11,7 @@ const ADAPTERS: Record<Exclude<ProviderId, "local">, () => Promise<ProviderAdapt
 };
 
 async function runLocal(opts: RunOptions): Promise<{ reply: string; actionCount: number; understood: boolean }> {
-  const result = parseLocalIntent(opts.input);
+  const result = parseLocalIntent(opts.input, opts.context.installedApps);
   let actionCount = 0;
   const errors: string[] = [];
   for (const action of result.actions) {
@@ -48,7 +48,7 @@ export async function runIntent(opts: RunOptions): Promise<RunResult> {
   } catch (err) {
     const reason = err instanceof ProviderError ? err.message : String(err);
     if (opts.signal?.aborted) return { reply: "Cancelled.", actionCount: 0, provider };
-    const local = parseLocalIntent(opts.input);
+    const local = parseLocalIntent(opts.input, opts.context.installedApps);
     if (local.understood) {
       const r = await runLocal(opts);
       return { reply: r.reply, actionCount: r.actionCount, provider: "local", fallbackReason: reason };
@@ -56,3 +56,4 @@ export async function runIntent(opts: RunOptions): Promise<RunResult> {
     return { reply: reason, actionCount: 0, provider: "local", fallbackReason: reason };
   }
 }
+export { completeText, type CompleteOptions } from "./complete.js";

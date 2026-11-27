@@ -12,6 +12,7 @@ import { startCloud } from "./main.js";
 import { createSession } from "./sessions.js";
 import { decryptSecret, encryptSecret } from "./vault.js";
 import { SYNC_PROTOCOL } from "./sync-hub.js";
+import { verifyPackageSignature, type AppPackage } from "@aevora/sdk";
 
 type Cloud = Awaited<ReturnType<typeof startCloud>>;
 
@@ -254,5 +255,78 @@ describe("Aevora Sync", () => {
     await api("/api/id/logout", { method: "POST", token });
     await cloud.hub.dropRevokedSessions();
     expect(await device.closed).toBe(4001);
+  });
+});
+
+describe("Aevora Store", () => {
+  const pkg = (id: string, version: string, extra: Partial<AppPackage["manifest"]> = {}): AppPackage => ({
+    format: "aevora-app@1",
+    manifest: {
+      id, name: "My App", version, icon: "🚀", description: "Does things", category: "fun", author: "Tester",
+      permissions: ["storage"], ...extra,
+    },
+    html: `<p>${id} ${version}</p>`,
+  });
+
+  it("lists the official example apps", async () => {
+    const r = await (await api("/api/store/apps")).json() as any;
+    const ids = r.apps.map((a: { id: string }) => a.id);
+    expect(ids).toEqual(expect.arrayContaining(["dev.aevora.calculator", "dev.aevora.habits", "dev.aevora.weather"]));
+    expect(r.apps.find((a: { id: string }) => a.id === "dev.aevora.weather").permissions).toContain("network:api.open-meteo.com");
+    expect(r.apps.every((a: { official: boolean }) => a.official)).toBe(true);
+  });
+
+  it("serves packages with a valid Store signature", async () => {
+    const { publicKey } = await (await api("/api/store/key")).json() as any;
+    const r = await (await api("/api/store/apps/dev.aevora.calculator/package")).json() as any;
+    expect(await verifyPackageSignature(r.package, r.signature, publicKey)).toBe(true);
+    expect(await verifyPackageSignature({ ...r.package, html: r.package.html + "<script>evil()</script>" }, r.signature, publicKey)).toBe(false);
+  });
+
+  it("lets a developer publish and update, and protects ids", async () => {
+    const dev = await makeUser("Dev");
+    const other = await makeUser("Other");
+    const post = (token: string, body: unknown) => api("/api/store/apps", { method: "POST", token, body: JSON.stringify(body) });
+
+    expect((await post(dev.token, pkg("com.dev.rocket", "1.0.0"))).status).toBe(200);
+    expect((await post(dev.token, pkg("com.dev.rocket", "1.0.0"))).status).toBe(409);
+    expect((await post(dev.token, pkg("com.dev.rocket", "1.1.0", { name: "Rocket" }))).status).toBe(200);
+    expect((await post(other.token, pkg("com.dev.rocket", "2.0.0"))).status).toBe(403);
+    expect((await post(other.token, pkg("dev.aevora.calculator", "9.0.0"))).status).toBe(403);
+    expect((await api("/api/store/apps", { method: "POST", body: JSON.stringify(pkg("com.x.y", "1.0.0")) })).status).toBe(401);
+
+    const bad = await post(dev.token, { ...pkg("com.dev.bad", "1.0.0"), manifest: { id: "nope" } });
+    expect(bad.status).toBe(400);
+    expect((await bad.json() as any).details.length).toBeGreaterThan(1);
+
+    const detail = await (await api("/api/store/apps/com.dev.rocket")).json() as any;
+    expect(detail.app).toMatchObject({ name: "Rocket", version: "1.1.0", official: false });
+    expect(detail.versions.map((v: { version: string }) => v.version)).toEqual(["1.1.0", "1.0.0"]);
+    const old = await (await api("/api/store/apps/com.dev.rocket/package?version=1.0.0")).json() as any;
+    expect(old.package.html).toContain("1.0.0");
+
+    const mine = await (await api("/api/store/mine", { token: dev.token })).json() as any;
+    expect(mine.apps.map((a: { id: string }) => a.id)).toEqual(["com.dev.rocket"]);
+    expect((await api("/api/store/apps/com.dev.rocket", { method: "DELETE", token: other.token })).status).toBe(403);
+    expect((await api("/api/store/apps/com.dev.rocket", { method: "DELETE", token: dev.token })).status).toBe(200);
+    expect((await api("/api/store/apps/com.dev.rocket")).status).toBe(404);
+  });
+
+  it("searches and filters", async () => {
+    const byText = await (await api("/api/store/apps?q=weather")).json() as any;
+    expect(byText.apps.map((a: { id: string }) => a.id)).toEqual(["dev.aevora.weather"]);
+    const byCat = await (await api("/api/store/apps?category=productivity")).json() as any;
+    expect(byCat.apps.every((a: { category: string }) => a.category === "productivity")).toBe(true);
+    const injection = await api("/api/store/apps?q=%27%3B%20DROP%20TABLE%20store_apps%3B--");
+    expect(injection.status).toBe(200);
+  });
+
+  it("counts installs once per user", async () => {
+    const u = await makeUser("Installer");
+    const before = (await (await api("/api/store/apps/dev.aevora.focus")).json() as any).app.installs;
+    await api("/api/store/apps/dev.aevora.focus/installed", { method: "POST", token: u.token });
+    await api("/api/store/apps/dev.aevora.focus/installed", { method: "POST", token: u.token });
+    const after = (await (await api("/api/store/apps/dev.aevora.focus")).json() as any).app.installs;
+    expect(after).toBe(before + 1);
   });
 });

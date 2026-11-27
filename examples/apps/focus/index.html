@@ -1,0 +1,72 @@
+<!doctype html>
+<html>
+<head>
+  <title>Focus</title>
+  <style>
+    body { display: grid; place-items: center; height: 100vh; text-align: center; }
+    main { display: grid; gap: 16px; justify-items: center; }
+    .ring { width: 200px; height: 200px; border-radius: 50%; display: grid; place-items: center;
+      background: conic-gradient(var(--ae-accent) var(--p, 0%), var(--ae-surface-soft) 0); position: relative; }
+    .ring::before { content: ""; position: absolute; inset: 12px; border-radius: 50%; background: var(--ae-surface-strong); }
+    .ring span { position: relative; font-size: 44px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .modes, .controls { display: flex; gap: 8px; }
+    .modes .btn.on { border-color: var(--ae-accent); color: var(--ae-accent); }
+    .dots { font-size: 20px; letter-spacing: 4px; min-height: 30px; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="modes">
+      <button class="btn on" data-min="25">Focus</button>
+      <button class="btn" data-min="5">Break</button>
+    </div>
+    <div class="ring" id="ring"><span id="time">25:00</span></div>
+    <div class="controls">
+      <button class="btn primary" id="start">Start</button>
+      <button class="btn" id="reset">Reset</button>
+    </div>
+    <div><div class="dots" id="dots"></div><div class="dim" id="count">No sessions yet today</div></div>
+  </main>
+  <script>
+    let minutes = 25, left = 25 * 60, timer = null, today = new Date().toISOString().slice(0, 10), sessions = 0;
+    const $ = (id) => document.getElementById(id);
+    function render() {
+      $("time").textContent = `${String(Math.floor(left / 60)).padStart(2, "0")}:${String(left % 60).padStart(2, "0")}`;
+      $("ring").style.setProperty("--p", `${100 - (left / (minutes * 60)) * 100}%`);
+      $("start").textContent = timer ? "Pause" : "Start";
+      $("dots").textContent = "🍅".repeat(Math.min(sessions, 8));
+      $("count").textContent = sessions ? `${sessions} focus session${sessions > 1 ? "s" : ""} today` : "No sessions yet today";
+    }
+    async function load() {
+      const saved = await aevora.storage.get("sessions");
+      sessions = saved && saved.day === today ? saved.count : 0;
+      render();
+    }
+    aevora.ready.then(load);
+    aevora.on("storage", load);
+    $("start").onclick = () => {
+      if (timer) { clearInterval(timer); timer = null; render(); return; }
+      timer = setInterval(async () => {
+        left--;
+        if (left <= 0) {
+          clearInterval(timer); timer = null;
+          if (minutes === 25) {
+            sessions++;
+            await aevora.storage.set("sessions", { day: today, count: sessions });
+            aevora.notify("🍅 Focus session done. Take a break.");
+          } else aevora.notify("Break's over. Ready to focus?");
+          left = minutes * 60;
+        }
+        render();
+      }, 1000);
+      render();
+    };
+    $("reset").onclick = () => { clearInterval(timer); timer = null; left = minutes * 60; render(); };
+    document.querySelectorAll(".modes .btn").forEach((b) => b.onclick = () => {
+      document.querySelectorAll(".modes .btn").forEach((x) => x.classList.toggle("on", x === b));
+      minutes = Number(b.dataset.min); clearInterval(timer); timer = null; left = minutes * 60; render();
+    });
+    render();
+  </script>
+</body>
+</html>

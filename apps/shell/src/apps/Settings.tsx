@@ -297,13 +297,14 @@ function SpacesSettings() {
 function About() {
   return (
     <div className="settings-section">
-      <h2>Aevora OS 0.2 “Continuity”</h2>
-      <p>Milestone 2: Aevora ID, Cloud and Sync on top of the Core + OS shell. Runs in any modern browser, on desktop, tablet or phone.</p>
+      <h2>Aevora OS 0.3 “Ecosystem”</h2>
+      <p>Milestone 3: the Aevora Store and app SDK, on top of ID, Cloud, Sync and the Core + OS shell. Runs in any modern browser, on desktop, tablet or phone.</p>
       <ul className="about-list">
         <li><b>Core</b> — theme engine, generative-UI surfaces, system actions, virtual file system</li>
         <li><b>AI</b> — provider-neutral intent layer: on-device, Anthropic, OpenAI, Ollama</li>
         <li><b>ID, Cloud, Sync</b> — passkeys, device linking, encrypted key vault, live sync that works offline</li>
-        <li><b>Next</b> — Store + app SDK, managed Aevora AI, and the Rust kernel</li>
+        <li><b>Store + SDK</b> — sandboxed apps, permissions you control, signed packages, publishing</li>
+        <li><b>Next</b> — managed Aevora AI and the Rust kernel</li>
       </ul>
       <button
         className="ae-btn danger"

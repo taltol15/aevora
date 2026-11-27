@@ -27,7 +27,7 @@ export const spacesMap = (doc: Y.Doc) => doc.getMap<unknown>(SPACES);
 
 /** True when the document holds any user state at all. */
 export function hasState(doc: Y.Doc): boolean {
-  return filesMap(doc).size > 0 || settingsMap(doc).size > 0 || spacesMap(doc).size > 0;
+  return filesMap(doc).size > 0 || settingsMap(doc).size > 0 || spacesMap(doc).size > 0 || doc.getMap(APPS).size > 0;
 }
 
 /** Replace a Y.Text's content with the smallest delete + insert (shared prefix/suffix kept). */
@@ -127,4 +127,58 @@ export function writeSpaces<T extends { name: string }>(doc: Y.Doc, spaces: T[])
   const names = new Set(spaces.map((s) => s.name));
   for (const key of [...map.keys()]) if (!names.has(key)) map.delete(key);
   for (const s of spaces) if (!sameJson(map.get(s.name), s)) map.set(s.name, s);
+}
+
+// ── Installed apps and their data ─────────────────────────────────────
+export const APPS = "apps";
+export const APPDATA = "appdata";
+
+export const appsMap = (doc: Y.Doc) => doc.getMap<unknown>(APPS);
+export const appDataMap = (doc: Y.Doc) => doc.getMap<Y.Map<unknown>>(APPDATA);
+
+/** Installed apps keyed by app id (values are small JSON records). */
+export function readApps<T>(doc: Y.Doc): Record<string, T> {
+  const out: Record<string, T> = {};
+  appsMap(doc).forEach((v, k) => (out[k] = v as T));
+  return out;
+}
+
+export function writeApps(doc: Y.Doc, apps: Record<string, unknown>): void {
+  const map = appsMap(doc);
+  for (const key of [...map.keys()]) if (!(key in apps)) map.delete(key);
+  for (const [id, app] of Object.entries(apps)) if (!sameJson(map.get(id), app)) map.set(id, app);
+}
+
+export type AppData = Record<string, Record<string, unknown>>;
+
+export function readAppData(doc: Y.Doc): AppData {
+  const out: AppData = {};
+  appDataMap(doc).forEach((inner, appId) => {
+    const values: Record<string, unknown> = {};
+    inner.forEach((v, k) => (values[k] = v));
+    out[appId] = values;
+  });
+  return out;
+}
+
+/**
+ * Apply app-data changes per key, so two devices changing different keys of
+ * the same app both keep their change.
+ */
+export function applyAppDataDiff(doc: Y.Doc, prev: AppData, next: AppData): void {
+  const map = appDataMap(doc);
+  for (const appId of Object.keys(prev)) if (!(appId in next)) map.delete(appId);
+  for (const [appId, values] of Object.entries(next)) {
+    const before = prev[appId] ?? {};
+    if (before === values && map.has(appId)) continue;
+    let inner = map.get(appId);
+    if (!inner) {
+      inner = new Y.Map();
+      map.set(appId, inner);
+    }
+    for (const key of Object.keys(before)) if (!(key in values)) inner.delete(key);
+    for (const [key, value] of Object.entries(values)) {
+      if (!sameJson(before[key], value) || !inner.has(key)) inner.set(key, value);
+    }
+  }
 }

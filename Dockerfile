@@ -8,6 +8,7 @@ COPY apps/cloud/package.json apps/cloud/
 COPY packages/core/package.json packages/core/
 COPY packages/ai/package.json packages/ai/
 COPY packages/sync/package.json packages/sync/
+COPY packages/sdk/package.json packages/sdk/
 RUN pnpm install --frozen-lockfile
 COPY . .
 RUN pnpm --filter @aevora/shell build

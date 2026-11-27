@@ -7,8 +7,9 @@ import type { CloudConfig } from "./config.js";
 import type { Db } from "./db.js";
 import { identityRoutes } from "./identity.js";
 import { relayRoutes, vaultRoutes } from "./vault.js";
+import { storeRoutes, type StoreKeys, type StoreService } from "./store.js";
 
-export function createApp(db: Db, config: CloudConfig) {
+export function createApp(db: Db, config: CloudConfig, store: { service: StoreService; keys: StoreKeys }) {
   const app = new Hono();
 
   app.use("*", secureHeaders({ crossOriginResourcePolicy: false, contentSecurityPolicy: undefined }));
@@ -24,11 +25,12 @@ export function createApp(db: Db, config: CloudConfig) {
 
   app.get("/api/health", async (c) => {
     await db.query("SELECT 1");
-    return c.json({ ok: true, service: "aevora-cloud", version: "0.2.0", db: db.driver });
+    return c.json({ ok: true, service: "aevora-cloud", version: "0.3.0", db: db.driver });
   });
   app.route("/api/id", identityRoutes(db, config));
   app.route("/api/vault", vaultRoutes(db, config));
   app.route("/api/ai", relayRoutes(db, config));
+  app.route("/api/store", storeRoutes(db, config, store.service, store.keys));
   app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
 
   // Serve the built OS shell from the same origin (production).
