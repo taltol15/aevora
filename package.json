@@ -1,0 +1,19 @@
+{
+  "name": "aevora",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Aevora — a cloud-native, AI-native operating system",
+  "type": "module",
+  "scripts": {
+    "dev": "pnpm --filter @aevora/shell dev",
+    "build": "pnpm --filter @aevora/shell build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r --if-present test"
+  },
+  "packageManager": "pnpm@10.28.0",
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}
