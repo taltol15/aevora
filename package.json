@@ -1,12 +1,15 @@
 {
   "name": "aevora",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Aevora — a cloud-native, AI-native operating system",
   "type": "module",
   "scripts": {
-    "dev": "pnpm --filter @aevora/shell dev",
+    "dev": "pnpm --parallel --filter @aevora/cloud --filter @aevora/shell run dev",
+    "dev:shell": "pnpm --filter @aevora/shell dev",
+    "dev:cloud": "pnpm --filter @aevora/cloud dev",
     "build": "pnpm --filter @aevora/shell build",
+    "start": "pnpm build && AEVORA_SHELL_DIR=../shell/dist pnpm --filter @aevora/cloud start",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r --if-present test"
   },

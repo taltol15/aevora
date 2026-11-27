@@ -18,6 +18,13 @@ export interface ProviderConfig {
   model?: string;
   baseUrl?: string;
   effort?: Effort;
+  /** Use the key stored in the Aevora ID vault (requests go through Aevora Cloud). */
+  useVault?: boolean;
+  /**
+   * Runtime only, set by the shell: send requests through the Aevora Cloud
+   * relay, authenticated with the Aevora session instead of a provider key.
+   */
+  relay?: { baseUrl: string; token: string };
 }
 
 export interface ProviderInfo {

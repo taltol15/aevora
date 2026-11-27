@@ -10,12 +10,15 @@ const FALLBACK_MODELS = new Set([
 
 export const anthropicAdapter: ProviderAdapter = {
   async run({ config, input, context, history = [], execute, onEvent, signal }: RunOptions) {
-    if (!config.apiKey) throw new ProviderError("Add your Anthropic API key in Settings → AI.");
+    if (!config.apiKey && !config.relay) throw new ProviderError("Add your Anthropic API key in Settings → AI.");
 
-    // BYOK in the browser: the key belongs to the user and never leaves their
-    // device except to call Anthropic. The managed Aevora AI service will
-    // proxy requests server-side instead.
-    const client = new Anthropic({ apiKey: config.apiKey, dangerouslyAllowBrowser: true });
+    // Either the request goes through the Aevora Cloud relay (the real key
+    // stays in the server-side vault; we authenticate with the Aevora
+    // session), or straight to Anthropic with the user's own key from this
+    // device.
+    const client = config.relay
+      ? new Anthropic({ apiKey: config.relay.token, baseURL: `${config.relay.baseUrl}/anthropic`, dangerouslyAllowBrowser: true })
+      : new Anthropic({ apiKey: config.apiKey, dangerouslyAllowBrowser: true });
     const model = config.model || "claude-opus-5-5";
 
     const messages: Anthropic.Beta.BetaMessageParam[] = [
@@ -88,7 +91,7 @@ export const anthropicAdapter: ProviderAdapter = {
 };
 
 function toProviderError(err: unknown): ProviderError {
-  if (err instanceof Anthropic.AuthenticationError) return new ProviderError("Anthropic rejected the API key.");
+  if (err instanceof Anthropic.AuthenticationError) return new ProviderError(`Anthropic rejected the API key. ${err.message}`.trim());
   if (err instanceof Anthropic.PermissionDeniedError) return new ProviderError("This key can't use the selected model.");
   if (err instanceof Anthropic.NotFoundError) return new ProviderError("Model not found — check the model name in Settings.");
   if (err instanceof Anthropic.RateLimitError) return new ProviderError("Rate limited by Anthropic. Try again shortly.", true);

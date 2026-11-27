@@ -27,7 +27,7 @@ const HELP = `Aevora shell — commands:
   clear                clear the screen`;
 
 export function TerminalApp() {
-  const [lines, setLines] = useState<Line[]>([{ kind: "out", text: "Aevora shell 0.1 — type 'help'." }]);
+  const [lines, setLines] = useState<Line[]>([{ kind: "out", text: "Aevora shell 0.2 — type 'help'." }]);
   const [cwd, setCwd] = useState("/");
   const [input, setInput] = useState("");
   const [hist, setHist] = useState<string[]>([]);
@@ -103,7 +103,7 @@ export function TerminalApp() {
         const p = providerInfo(os.ai.provider);
         return print(
           [
-            "   ◆◆◆      Aevora OS 0.1 “Genesis”",
+            "   ◆◆◆      Aevora OS 0.2 “Continuity”",
             "  ◆◆ ◆◆     Shell:   web (React)",
             " ◆◆   ◆◆    Theme:   " + os.theme.name + ` (${os.theme.mode})`,
             "  ◆◆ ◆◆     AI:      " + p.name + (os.ai.provider !== "local" ? ` · ${os.ai.model || p.defaultModel}` : ""),

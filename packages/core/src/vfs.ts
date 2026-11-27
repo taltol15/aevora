@@ -104,6 +104,6 @@ export function seedTree(now = Date.now()): VfsTree {
     "# Welcome to Aevora\n\nThis note lives in /Notes. Everything you write here is part of your Aevora file system.\n\nTry the intent bar (Ctrl/⌘ + K):\n- “make it feel like a calm forest”\n- “plan my week as a checklist”\n- “timer 25 minutes”\n", now);
   t = writeFile(t, "/Documents/Roadmap.md",
     "# Aevora roadmap\n\n1. Core + OS shell (this)\n2. ID + Cloud + Sync\n3. Store + SDK\n4. Aevora AI service\n5. Aevora Kernel (Rust)\n", now);
-  t = writeFile(t, "/System/version.txt", "Aevora OS 0.1.0 \"Genesis\"\n", now);
+  t = writeFile(t, "/System/version.txt", "Aevora OS 0.2.0 \"Continuity\"\n", now);
   return t;
 }

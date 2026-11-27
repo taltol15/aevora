@@ -1,16 +1,19 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { THEME_PRESETS, type Theme } from "@aevora/core";
 import { PROVIDERS, providerInfo, type Effort, type ProviderId } from "@aevora/ai";
 import { useOS } from "../store";
+import { AccountSettings } from "./Account";
+import { deleteVaultKey, friendlyError, listVault, putVaultKey } from "../cloud/api";
 
-type Tab = "ai" | "appearance" | "spaces" | "about";
+type Tab = "account" | "ai" | "appearance" | "spaces" | "about";
 
 export function SettingsApp() {
-  const [tab, setTab] = useState<Tab>("ai");
+  const [tab, setTab] = useState<Tab>(() => (useOS.getState().account ? "ai" : "account"));
   return (
     <div className="app-split">
       <aside className="app-sidebar">
         {([
+          ["account", "◉ Account"],
           ["ai", "✦ AI"],
           ["appearance", "🎨 Appearance"],
           ["spaces", "◐ Spaces"],
@@ -22,6 +25,7 @@ export function SettingsApp() {
         ))}
       </aside>
       <div className="app-main settings-main">
+        {tab === "account" && <AccountSettings />}
         {tab === "ai" && <AISettings />}
         {tab === "appearance" && <AppearanceSettings />}
         {tab === "spaces" && <SpacesSettings />}
@@ -49,7 +53,10 @@ function AISettings() {
           <button
             key={p.id}
             className={`provider-card ${ai.provider === p.id ? "is-active" : ""}`}
-            onClick={() => setAI({ provider: p.id as ProviderId, model: undefined, baseUrl: undefined, apiKey: ai.provider === p.id ? ai.apiKey : undefined })}
+            onClick={() =>
+              ai.provider !== p.id &&
+              setAI({ provider: p.id as ProviderId, model: undefined, baseUrl: undefined, apiKey: undefined, useVault: false })
+            }
           >
             <b>{p.name}</b>
             <span className="ae-dim">{p.note}</span>
@@ -57,13 +64,15 @@ function AISettings() {
         ))}
         <div className="provider-card is-disabled">
           <b>Aevora AI</b>
-          <span className="ae-dim">Managed, no key needed. Arrives with Aevora Cloud + ID.</span>
+          <span className="ae-dim">Managed, no key needed. Coming in a later milestone.</span>
         </div>
       </div>
 
+      {(ai.provider === "anthropic" || ai.provider === "openai") && <VaultSection provider={ai.provider} />}
+
       {ai.provider !== "local" && (
         <div className="form-grid">
-          {info.needsKey && (
+          {info.needsKey && !ai.useVault && (
             <label>
               <span>API key</span>
               <div className="input-row">
@@ -103,6 +112,84 @@ function AISettings() {
         </div>
       )}
       <button className="ae-btn" onClick={clearHistory}>Clear conversation memory</button>
+    </div>
+  );
+}
+
+function VaultSection({ provider }: { provider: "anthropic" | "openai" }) {
+  const account = useOS((s) => s.account);
+  const ai = useOS((s) => s.ai);
+  const setAI = useOS((s) => s.setAI);
+  const [hint, setHint] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!account) return;
+    setHint(null);
+    listVault()
+      .then((r) => setHint(r.keys.find((k) => k.provider === provider)?.hint ?? null))
+      .catch((err) => setError(friendlyError(err)));
+  }, [account, provider]);
+
+  if (!account) {
+    return (
+      <p className="notice">
+        Sign in to Aevora ID (Settings → Account) to keep this key in your encrypted vault instead of this browser. Then it works on all your devices.
+      </p>
+    );
+  }
+
+  const moveToVault = async () => {
+    if (!ai.apiKey) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await putVaultKey(provider, ai.apiKey);
+      setHint(r.hint);
+      setAI({ apiKey: undefined, useVault: true });
+    } catch (err) {
+      setError(friendlyError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="vault-card">
+      <div>
+        <b>🔐 Aevora ID vault</b>
+        <div className="ae-dim">
+          {hint
+            ? `Your ${provider === "anthropic" ? "Anthropic" : "OpenAI"} key (${hint}) is stored encrypted on Aevora Cloud and never sent back to any device.`
+            : "Store your key encrypted on Aevora Cloud. Requests go through your cloud, so the key never lives in a browser."}
+        </div>
+      </div>
+      <div className="vault-actions">
+        {hint ? (
+          <>
+            <label className="check">
+              <input type="checkbox" checked={!!ai.useVault} onChange={(e) => setAI({ useVault: e.target.checked })} />
+              <span>Use the vault key on all my devices</span>
+            </label>
+            <button
+              className="ae-btn danger"
+              onClick={async () => {
+                await deleteVaultKey(provider).catch(() => undefined);
+                setHint(null);
+                setAI({ useVault: false });
+              }}
+            >
+              Remove from vault
+            </button>
+          </>
+        ) : (
+          <button className="ae-btn primary" disabled={!ai.apiKey || busy} onClick={() => void moveToVault()}>
+            {ai.apiKey ? "Move key to vault" : "Enter a key below first"}
+          </button>
+        )}
+      </div>
+      {error && <p className="notice error">{error}</p>}
     </div>
   );
 }
@@ -210,12 +297,13 @@ function SpacesSettings() {
 function About() {
   return (
     <div className="settings-section">
-      <h2>Aevora OS 0.1 “Genesis”</h2>
-      <p>Milestone 1: Core + OS shell. Runs in any modern browser — desktop, tablet or phone.</p>
+      <h2>Aevora OS 0.2 “Continuity”</h2>
+      <p>Milestone 2: Aevora ID, Cloud and Sync on top of the Core + OS shell. Runs in any modern browser, on desktop, tablet or phone.</p>
       <ul className="about-list">
         <li><b>Core</b> — theme engine, generative-UI surfaces, system actions, virtual file system</li>
         <li><b>AI</b> — provider-neutral intent layer: on-device, Anthropic, OpenAI, Ollama</li>
-        <li><b>Next</b> — Aevora ID, Cloud and Sync; then Store, managed Aevora AI, and the Rust kernel</li>
+        <li><b>ID, Cloud, Sync</b> — passkeys, device linking, encrypted key vault, live sync that works offline</li>
+        <li><b>Next</b> — Store + app SDK, managed Aevora AI, and the Rust kernel</li>
       </ul>
       <button
         className="ae-btn danger"

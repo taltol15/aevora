@@ -1,0 +1,47 @@
+import { existsSync } from "node:fs";
+import { Hono } from "hono";
+import { cors } from "hono/cors";
+import { secureHeaders } from "hono/secure-headers";
+import { serveStatic } from "@hono/node-server/serve-static";
+import type { CloudConfig } from "./config.js";
+import type { Db } from "./db.js";
+import { identityRoutes } from "./identity.js";
+import { relayRoutes, vaultRoutes } from "./vault.js";
+
+export function createApp(db: Db, config: CloudConfig) {
+  const app = new Hono();
+
+  app.use("*", secureHeaders({ crossOriginResourcePolicy: false, contentSecurityPolicy: undefined }));
+  app.use(
+    "/api/*",
+    cors({
+      origin: (origin) => (config.origins.includes(origin) ? origin : null),
+      allowHeaders: ["content-type", "authorization", "x-api-key", "anthropic-version", "anthropic-beta", "anthropic-dangerous-direct-browser-access", "x-stainless-*"],
+      allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+      maxAge: 600,
+    }),
+  );
+
+  app.get("/api/health", async (c) => {
+    await db.query("SELECT 1");
+    return c.json({ ok: true, service: "aevora-cloud", version: "0.2.0", db: db.driver });
+  });
+  app.route("/api/id", identityRoutes(db, config));
+  app.route("/api/vault", vaultRoutes(db, config));
+  app.route("/api/ai", relayRoutes(db, config));
+  app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
+
+  // Serve the built OS shell from the same origin (production).
+  if (config.shellDir && existsSync(config.shellDir)) {
+    const root = config.shellDir;
+    app.use("/*", serveStatic({ root }));
+    app.get("*", serveStatic({ root, path: "index.html" }));
+  }
+
+  app.onError((err, c) => {
+    console.error("[aevora]", err);
+    return c.json({ error: "Something went wrong on the Aevora server." }, 500);
+  });
+
+  return app;
+}

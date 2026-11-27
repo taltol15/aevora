@@ -31,6 +31,13 @@ export interface Space {
   windows: WindowState[];
 }
 
+export interface Account {
+  token: string;
+  user: { id: string; name: string };
+}
+
+export type SyncStatus = "signed-out" | "connecting" | "syncing" | "synced" | "offline" | "error";
+
 export interface Toast {
   id: string;
   message: string;
@@ -49,6 +56,8 @@ interface OSState {
   toasts: Toast[];
   intentOpen: boolean;
   booted: boolean;
+  account: Account | null;
+  syncStatus: SyncStatus;
 
   setTheme: (patch: Partial<Theme>) => void;
   applyPreset: (name: string) => boolean;
@@ -68,6 +77,8 @@ interface OSState {
   dismissToast: (id: string) => void;
   setIntentOpen: (open: boolean) => void;
   setBooted: () => void;
+  setAccount: (account: Account | null) => void;
+  setSyncStatus: (status: SyncStatus) => void;
 }
 
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -93,7 +104,7 @@ function viewport() {
   return { vw: window.innerWidth, vh: window.innerHeight };
 }
 
-export const TOPBAR_H = 34;
+export const TOPBAR_H = 48;
 export const DOCK_SPACE = 92;
 
 export const useOS = create<OSState>()(
@@ -111,6 +122,8 @@ export const useOS = create<OSState>()(
       toasts: [],
       intentOpen: false,
       booted: false,
+      account: null,
+      syncStatus: "signed-out",
 
       setTheme: (patch) => set((s) => ({ theme: sanitizeTheme(patch, s.theme) })),
 
@@ -252,6 +265,8 @@ export const useOS = create<OSState>()(
 
       setIntentOpen: (open) => set({ intentOpen: open }),
       setBooted: () => set({ booted: true }),
+      setAccount: (account) => set({ account, ...(account ? {} : { syncStatus: "signed-out" as const }) }),
+      setSyncStatus: (syncStatus) => set({ syncStatus }),
     }),
     {
       name: "aevora-os",
@@ -267,6 +282,7 @@ export const useOS = create<OSState>()(
         ai: s.ai,
         history: s.history,
         booted: s.booted,
+        account: s.account,
       }),
     },
   ),

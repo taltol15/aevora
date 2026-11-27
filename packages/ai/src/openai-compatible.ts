@@ -20,8 +20,9 @@ interface ChatResponse {
 export const openAICompatibleAdapter: ProviderAdapter = {
   async run({ config, input, context, history = [], execute, onEvent, signal }: RunOptions) {
     const info = providerInfo(config.provider);
-    if (info.needsKey && !config.apiKey) throw new ProviderError(`Add your ${info.name} API key in Settings → AI.`);
-    const baseUrl = (config.baseUrl || info.defaultBaseUrl || "").replace(/\/+$/, "");
+    if (info.needsKey && !config.apiKey && !config.relay) throw new ProviderError(`Add your ${info.name} API key in Settings → AI.`);
+    const baseUrl = (config.relay ? `${config.relay.baseUrl}/openai` : config.baseUrl || info.defaultBaseUrl || "").replace(/\/+$/, "");
+    const key = config.relay ? config.relay.token : config.apiKey;
     const model = config.model || info.defaultModel || "";
 
     const messages: ChatMessage[] = [
@@ -45,7 +46,7 @@ export const openAICompatibleAdapter: ProviderAdapter = {
           method: "POST",
           headers: {
             "content-type": "application/json",
-            ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}),
+            ...(key ? { authorization: `Bearer ${key}` } : {}),
           },
           body: JSON.stringify({ model, messages, tools }),
           signal,

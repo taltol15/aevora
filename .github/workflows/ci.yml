@@ -7,6 +7,18 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: aevora
+          POSTGRES_PASSWORD: aevora
+          POSTGRES_DB: aevora_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U aevora"
+          --health-interval 3s
+          --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -16,5 +28,11 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
-      - run: pnpm test
+      - name: Tests (embedded Postgres)
+        run: pnpm test
+      - name: Cloud tests (real PostgreSQL)
+        run: pnpm --filter @aevora/cloud test
+        env:
+          AEVORA_TEST_DATABASE_URL: postgres://aevora:aevora@localhost:5432/aevora_test
       - run: pnpm build
+      - run: docker build -t aevora .

@@ -75,8 +75,11 @@ export async function submitIntent(
   signal?: AbortSignal,
 ): Promise<RunResult> {
   const os = useOS.getState();
+  const vaulted = os.ai.useVault && os.account && (os.ai.provider === "anthropic" || os.ai.provider === "openai");
   const result = await runIntent({
-    config: os.ai,
+    config: vaulted
+      ? { ...os.ai, apiKey: undefined, relay: { baseUrl: `${location.origin}/api/ai`, token: os.account!.token } }
+      : os.ai,
     input,
     context: buildContext(),
     history: os.history,

@@ -3,9 +3,9 @@ import { useOS } from "../store";
 const PILLARS = [
   ["Core", "Window manager, sandboxed apps, permissions"],
   ["AI", "The intent layer — say it, the OS does it"],
-  ["Sync", "Your space follows you across devices"],
-  ["Cloud", "State and compute that live with you"],
-  ["ID", "One identity, passkeys, a key vault"],
+  ["ID", "Passkeys, device linking, an encrypted key vault"],
+  ["Sync", "Files, look and spaces follow you, even offline"],
+  ["Cloud", "Your own server: one command with Docker"],
   ["Store", "Apps, surfaces and themes"],
   ["Workspace", "Files, docs and a terminal anywhere"],
   ["Kernel", "A Rust microkernel (in planning)"],
@@ -27,7 +27,7 @@ export function WelcomeApp() {
       </p>
       <div className="welcome-actions">
         <button className="ae-btn primary" onClick={() => setIntentOpen(true)}>✦ Try the intent bar</button>
-        <button className="ae-btn" onClick={() => openWindow("settings")}>Connect an AI provider</button>
+        <button className="ae-btn" onClick={() => openWindow("settings")}>Sign in to sync your devices</button>
       </div>
       <div className="welcome-grid">
         {PILLARS.map(([name, desc]) => (
@@ -37,7 +37,7 @@ export function WelcomeApp() {
           </div>
         ))}
       </div>
-      <p className="ae-dim welcome-foot">Aevora OS 0.1 “Genesis” · runs in any modern browser, on any device.</p>
+      <p className="ae-dim welcome-foot">Aevora OS 0.2 “Continuity” · runs in any modern browser, on any device.</p>
     </div>
   );
 }

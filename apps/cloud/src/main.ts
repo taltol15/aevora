@@ -1,0 +1,45 @@
+import { createAdaptorServer } from "@hono/node-server";
+import type { Server } from "node:http";
+import { createApp } from "./app.js";
+import { loadConfig, type CloudConfig } from "./config.js";
+import { openDb } from "./db.js";
+import { SyncHub } from "./sync-hub.js";
+
+export async function startCloud(config: CloudConfig) {
+  const db = await openDb(config);
+  const app = createApp(db, config);
+  const hub = new SyncHub(db);
+  const server = createAdaptorServer({ fetch: app.fetch }) as Server;
+  server.on("upgrade", (req, socket, head) => {
+    const path = (req.url ?? "").split("?")[0];
+    if (path === "/api/sync") void hub.handleUpgrade(req, socket, head);
+    else socket.destroy();
+  });
+  await new Promise<void>((resolve) => server.listen(config.port, resolve));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : config.port;
+  return {
+    port,
+    db,
+    hub,
+    async stop() {
+      await hub.close();
+      await new Promise<void>((r) => server.close(() => r()));
+      await db.close();
+    },
+  };
+}
+
+const isMain = import.meta.url === `file://${process.argv[1]}`;
+if (isMain) {
+  const config = loadConfig();
+  const cloud = await startCloud(config);
+  console.log(`◆ Aevora Cloud on http://localhost:${cloud.port}  (db: ${cloud.db.driver}${config.databaseUrl ? "" : `, ${config.dataDir}`})`);
+  console.log(`  allowed origins: ${config.origins.join(", ")}`);
+  const shutdown = async () => {
+    await cloud.stop();
+    process.exit(0);
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}

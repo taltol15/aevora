@@ -76,18 +76,23 @@ export function Window({ win, mobile, children }: { win: WindowState; mobile: bo
         onPointerCancel={end}
         onDoubleClick={() => !mobile && updateWindow(win.id, { maximized: !win.maximized })}
       >
-        <div className="ae-traffic" onPointerDown={(e) => e.stopPropagation()}>
-          <button className="ae-tl close" aria-label="Close" onClick={() => closeWindow(win.id)} />
-          <button className="ae-tl min" aria-label="Minimize" onClick={() => updateWindow(win.id, { minimized: true })} />
-          {!mobile && (
-            <button className="ae-tl max" aria-label="Maximize" onClick={() => updateWindow(win.id, { maximized: !win.maximized })} />
-          )}
-        </div>
         <div className="ae-title">
           <span className="ae-title-icon">{win.icon}</span>
           <span dir="auto">{win.title}</span>
         </div>
-        <div className="ae-title-spacer" />
+        <div className="ae-wctl" onPointerDown={(e) => e.stopPropagation()}>
+          <button className="ae-wbtn" aria-label="Minimize" title="Minimize" onClick={() => updateWindow(win.id, { minimized: true })}>
+            <svg viewBox="0 0 12 12" aria-hidden><path d="M2.5 6h7" /></svg>
+          </button>
+          {!mobile && (
+            <button className="ae-wbtn" aria-label="Maximize" title={win.maximized ? "Restore" : "Maximize"} onClick={() => updateWindow(win.id, { maximized: !win.maximized })}>
+              <svg viewBox="0 0 12 12" aria-hidden><path d="M6 1.8 10.2 6 6 10.2 1.8 6Z" /></svg>
+            </button>
+          )}
+          <button className="ae-wbtn close" aria-label="Close" title="Close" onClick={() => closeWindow(win.id)}>
+            <svg viewBox="0 0 12 12" aria-hidden><path d="M3 3l6 6M9 3l-6 6" /></svg>
+          </button>
+        </div>
       </header>
       <div className="ae-window-body">{children}</div>
       {!mobile &&

@@ -2,6 +2,10 @@ import { useEffect, useState } from "react";
 import { BUILTIN_APPS } from "@aevora/core";
 import { providerInfo } from "@aevora/ai";
 import { useOS } from "../store";
+import { SYNC_LABELS } from "../apps/Account";
+
+const isApple = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+export const SHORTCUT = isApple ? "⌘K" : "Ctrl K";
 
 export function TopBar() {
   const [now, setNow] = useState(() => new Date());
@@ -16,22 +20,36 @@ export function TopBar() {
     return () => clearInterval(t);
   }, []);
 
+  const syncStatus = useOS((s) => s.syncStatus);
+  const account = useOS((s) => s.account);
+
   return (
     <div className="ae-topbar">
-      <button className="ae-topbar-logo" onClick={() => openWindow("welcome")} aria-label="About Aevora">
-        <span className="ae-logo-mark">◆</span> Aevora
-      </button>
-      <span className="ae-topbar-app" dir="auto">{focused?.title ?? ""}</span>
+      <div className="ae-island">
+        <button className="ae-topbar-logo" onClick={() => openWindow("welcome")} aria-label="About Aevora">
+          <span className="ae-logo-mark">◆</span> Aevora
+        </button>
+        {focused && <span className="ae-topbar-app" dir="auto">{focused.title}</span>}
+      </div>
       <div className="ae-topbar-spacer" />
-      {activeSpace && <span className="ae-topbar-pill" title="Active space">◐ {activeSpace}</span>}
-      <button className="ae-topbar-pill" onClick={() => openWindow("settings")} title="AI provider">
-        ✦ {ai.provider === "local" ? "On-device" : providerInfo(ai.provider).name.split(" ")[0]}
-      </button>
-      <button className="ae-topbar-pill ae-hide-mobile" onClick={() => setIntentOpen(true)}>⌘K</button>
-      <span className="ae-topbar-clock">
-        {now.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })}{" "}
-        {now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-      </span>
+      <div className="ae-island">
+        {activeSpace && <span className="ae-topbar-pill" title="Active space">◐ {activeSpace}</span>}
+        <button
+          className={`ae-topbar-pill sync-${syncStatus}`}
+          onClick={() => openWindow("settings")}
+          title={account ? `Aevora ID: ${account.user.name}. ${SYNC_LABELS[syncStatus]}` : "Sign in to sync your devices"}
+        >
+          <span className="sync-dot" /> {account ? account.user.name : "Sign in"}
+        </button>
+        <button className="ae-topbar-pill ae-hide-mobile" onClick={() => openWindow("settings")} title="AI provider">
+          ✦ {ai.provider === "local" ? "On-device" : providerInfo(ai.provider).name.split(" ")[0]}
+        </button>
+        <button className="ae-topbar-pill ae-hide-mobile" onClick={() => setIntentOpen(true)}>{SHORTCUT}</button>
+        <span className="ae-topbar-clock">
+          {now.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })}{" "}
+          {now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+        </span>
+      </div>
     </div>
   );
 }

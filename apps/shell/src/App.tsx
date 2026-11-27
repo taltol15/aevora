@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useState } from "react";
 import { themeToCssVars } from "@aevora/core";
 import { useOS, type WindowState } from "./store";
 import { isMobileViewport } from "./system";
+import { syncWithAccount } from "./cloud/sync";
 import { Window } from "./components/Window";
 import { Surface } from "./components/Surface";
 import { IntentBar } from "./components/IntentBar";
@@ -46,6 +47,12 @@ export function App() {
     root.dataset.mode = theme.mode;
     document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme.wallpaper[0] ?? "#000");
   }, [theme]);
+
+  // Aevora Sync follows the signed-in account.
+  const accountId = useOS((s) => s.account?.user.id);
+  useEffect(() => {
+    syncWithAccount();
+  }, [accountId]);
 
   // First boot: greet with the Welcome app.
   useEffect(() => {

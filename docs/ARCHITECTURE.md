@@ -42,12 +42,31 @@
 | Milestone | Scope |
 |---|---|
 | **M1: Genesis** ✅ | Core, shell, intent bar, generative surfaces, natural-language theming, spaces, BYOK AI, offline engine, PWA |
-| **M2: Continuity** | Aevora ID (passkeys/OIDC, key vault), Aevora Cloud (API + Postgres + object storage), Aevora Sync (Yjs CRDTs: VFS, spaces and settings sync live across devices) |
+| **M2: Continuity** ✅ | Aevora ID (passkeys, device linking, sessions, encrypted key vault), Aevora Cloud (Hono + PostgreSQL, AI relay, Docker), Aevora Sync (Yjs CRDTs; files, theme, spaces and AI preferences sync live and offline-first) |
 | **M3: Ecosystem** | App SDK (sandboxed iframes / WASM + capability permissions), Aevora Store (apps, surfaces, themes), signed packages |
 | **M4: Aevora AI** | Managed AI service (no key needed), model routing, usage tiers, on-device small models, natural-language automations ("when I connect to work Wi-Fi, open my Work space") |
 | **M5: Aevora Kernel** | Capability-based Rust microkernel: QEMU first, then x86-64 PCs and Raspberry Pi. It hosts the same Core API, so the shell and apps run unchanged |
 
-## Security notes (M1)
+## Aevora ID, Cloud and Sync (M2)
 
-- BYOK keys live in browser storage on the user's device. The Anthropic SDK is used with `dangerouslyAllowBrowser`, which is acceptable only because the key belongs to the person using it. The managed Aevora AI service (M4) will keep provider keys server-side.
+```
+ device A ──┐                         ┌── PostgreSQL
+ device B ──┼── /api  (HTTPS + WSS) ──┤   users · credentials · sessions
+ device C ──┘   Aevora Cloud (Hono)   └── docs (Yjs state) · vault (AES-GCM)
+                 ├─ /api/id     passkeys, link codes, devices
+                 ├─ /api/vault  encrypted provider keys (write-only from browsers)
+                 ├─ /api/ai     relay: session → vaulted key → provider
+                 └─ /api/sync   WebSocket, one live Y.Doc per user
+```
+
+- **One origin.** The cloud serves the OS at `/` and the API at `/api` (in development, Vite forwards `/api`). That removes CORS setup, and passkeys bind to the address people actually open.
+- **Identity.** Passkeys (WebAuthn, discoverable credentials) handle sign-up and sign-in. Device linking uses a one-time 8-character code that expires after 5 minutes, can be claimed once, and is rate-limited per IP. Sessions are random 256-bit tokens; only their SHA-256 is stored. A device signed out elsewhere is disconnected from sync within a minute.
+- **Sync model.** Each user has one Yjs document: `files` (Y.Map of Y.Text, so concurrent edits merge per character), `settings` (theme, AI preferences) and `spaces`. Open windows are per device on purpose. Each device keeps the document in IndexedDB, so offline edits persist and merge on reconnect. On a device's first sign-in, the account's state is adopted, and local notes the account doesn't have are added to it.
+- **Vault and relay.** Keys are encrypted with AES-256-GCM, with associated data `user:provider`, so one row's ciphertext can't be moved to another. Browsers can write keys and see a 4-character hint, but can never read them back. AI requests carry the Aevora session token; the relay replaces it with the real key and forwards only an allowlist of headers.
+
+## Security notes
+
+- Without the vault, BYOK keys live in browser storage on the user's device, and the Anthropic SDK runs with `dangerouslyAllowBrowser`. That is acceptable only because the key belongs to the person using it. The vault removes this.
+- The Aevora session token is in browser storage too. Moving it to an HttpOnly cookie is planned, which needs CSRF protection for the API.
+- Passkeys require a secure context: use HTTPS anywhere except localhost.
 - All model output that changes state passes through the validators in `packages/core`. They are covered by tests in `packages/core/src/core.test.ts` and `packages/ai/src/ai.test.ts`.
