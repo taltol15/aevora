@@ -7,7 +7,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 MODE="${1:-gui}"
-COMMON=(-m 256M -serial stdio -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04)
+# A fresh 1 MiB disk with a label in sector 0, for the virtio-blk driver.
+mkdir -p target
+printf 'AEVORA-DISK v1\nHello from the virtio block driver.\n' > target/disk.img
+truncate -s 1M target/disk.img
+COMMON=(-m 256M -serial stdio -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04
+  -device virtio-rng-pci -drive file=target/disk.img,if=virtio,format=raw)
 if [ "${AEVORA_UEFI:-0}" = "1" ]; then
   OVMF=""
   for f in /usr/share/ovmf/OVMF.fd /usr/share/OVMF/OVMF.fd /usr/share/qemu/OVMF.fd; do

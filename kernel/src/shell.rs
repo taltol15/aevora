@@ -22,6 +22,10 @@ const HELP: &[(&str, &str)] = &[
     ("caps", "this shell's capabilities (handles and rights)"),
     ("grant <h> <rwdt>", "duplicate handle h with fewer rights, e.g. grant 1 w"),
     ("drop <h>", "close a handle"),
+    ("date", "date and time from the real-time clock"),
+    ("lspci", "devices on the PCI bus"),
+    ("random [n]", "n random bytes from the entropy driver"),
+    ("disk [read|write <s> <text>]", "the virtio disk: info, or one sector"),
     ("selftest", "run the kernel self-tests"),
     ("echo <text>", "print text"),
     ("clear", "clear the screen"),
@@ -34,7 +38,15 @@ fn prompt() {
     kcolor!(color::DIM, "$ ");
 }
 
-pub async fn run(caps: Arc<Mutex<CapSpace>>, clock: Handle) {
+/// The shell's handles to the system services.
+#[derive(Clone, Copy)]
+pub struct Services {
+    pub clock: Handle,
+    pub random: Handle,
+    pub disk: Handle,
+}
+
+pub async fn run(caps: Arc<Mutex<CapSpace>>, svc: Services) {
     banner();
     prompt();
     let mut line = String::new();
@@ -70,7 +82,7 @@ pub async fn run(caps: Arc<Mutex<CapSpace>>, clock: Handle) {
                 kprintln!();
                 let cmd = line.trim().to_string();
                 if !cmd.is_empty() {
-                    execute(&cmd, &caps, clock).await;
+                    execute(&cmd, &caps, svc).await;
                     last = cmd;
                 }
                 line.clear();
@@ -103,7 +115,18 @@ fn parse_rights(s: &str) -> Option<Rights> {
     Some(r)
 }
 
-async fn execute(cmd: &str, caps: &Arc<Mutex<CapSpace>>, clock: Handle) {
+async fn ask(caps: &Arc<Mutex<CapSpace>>, service: Handle, question: &[u8]) -> Option<Vec<u8>> {
+    match services::request(caps, service, question).await {
+        Ok(a) => Some(a),
+        Err(e) => {
+            kcolor!(color::BAD, "  {e}\n");
+            None
+        }
+    }
+}
+
+async fn execute(cmd: &str, caps: &Arc<Mutex<CapSpace>>, svc: Services) {
+    let clock = svc.clock;
     let mut parts = cmd.split_whitespace();
     let name = parts.next().unwrap_or("");
     let args: Vec<&str> = parts.collect();
@@ -135,6 +158,55 @@ async fn execute(cmd: &str, caps: &Arc<Mutex<CapSpace>>, clock: Handle) {
         "tasks" => {
             for t in task::TASKS.lock().iter() {
                 kprintln!("  #{:<3} {:<12} {:>8} polls  {} handles", t.id, t.name, t.polls, t.handles);
+            }
+        }
+        "date" => {
+            if let Some(a) = ask(caps, clock, b"date").await {
+                kprintln!("  {}", String::from_utf8_lossy(&a));
+            }
+        }
+        "lspci" => {
+            kcolor!(color::DIM, "  address  vendor:device  what\n");
+            for d in crate::pci::devices() {
+                kprintln!("  {:02x}:{:02x}.{}  {:04x}:{:04x}      {}", d.bus, d.slot, d.func, d.vendor, d.device, d.describe());
+            }
+        }
+        "random" => {
+            let n = args.first().and_then(|s| s.parse::<usize>().ok()).unwrap_or(16).clamp(1, 256);
+            match ask(caps, svc.random, alloc::format!("{n}").as_bytes()).await {
+                Some(bytes) if !bytes.is_empty() => {
+                    let hex: String = bytes.iter().map(|b| alloc::format!("{b:02x}")).collect();
+                    for chunk in hex.as_bytes().chunks(64) {
+                        kprintln!("  {}", core::str::from_utf8(chunk).unwrap_or(""));
+                    }
+                    kcolor!(color::DIM, "  ({n} bytes from the virtio entropy driver, over IPC)\n");
+                }
+                Some(_) => kcolor!(color::WARN, "  no entropy device (start QEMU with -device virtio-rng-pci)\n"),
+                None => {}
+            }
+        }
+        "disk" => {
+            let question = match args.first().copied() {
+                None => "info".into(),
+                Some("read") => alloc::format!("read {}", args.get(1).unwrap_or(&"0")),
+                Some("write") if args.len() >= 3 => alloc::format!("write {} {}", args[1], args[2..].join(" ")),
+                _ => {
+                    kcolor!(color::WARN, "  usage: disk | disk read <sector> | disk write <sector> <text>\n");
+                    return;
+                }
+            };
+            let Some(a) = ask(caps, svc.disk, question.as_bytes()).await else { return };
+            if args.first() == Some(&"read") && a.len() == crate::virtio::SECTOR {
+                let end = a.iter().position(|&b| b == 0).unwrap_or(a.len());
+                let text = String::from_utf8_lossy(&a[..end]);
+                if text.is_empty() {
+                    kcolor!(color::DIM, "  (empty sector)\n");
+                }
+                for line in text.lines() {
+                    kprintln!("  {line}");
+                }
+            } else {
+                kprintln!("  {}", String::from_utf8_lossy(&a));
             }
         }
         "programs" => {
@@ -170,7 +242,10 @@ async fn execute(cmd: &str, caps: &Arc<Mutex<CapSpace>>, clock: Handle) {
                 match sched::info(pid) {
                     Some(p) if p.state.is_alive() => {}
                     Some(p) => {
-                        kcolor!(color::DIM, "  process {pid} {}\n", p.state.label());
+                        // A fault was already reported when it happened.
+                        if !matches!(p.state, sched::State::Faulted(_)) {
+                            kcolor!(color::DIM, "  process {pid} {}\n", p.state.label());
+                        }
                         return;
                     }
                     None => return,
@@ -192,7 +267,7 @@ async fn execute(cmd: &str, caps: &Arc<Mutex<CapSpace>>, clock: Handle) {
             for p in list {
                 kprintln!(
                     "  {:<4} {:<10} {:>5}ms {:>6} {:>6} {:>7}  {}",
-                    p.pid, p.name, p.cpu_ticks * 1000 / arch::TIMER_HZ, p.syscalls, p.pages, p.handles, p.state.label()
+                    p.pid, p.name, p.cpu_ticks * 1000 / arch::TIMER_HZ, p.syscalls, p.pages, p.handles, p.state.short()
                 );
             }
         }

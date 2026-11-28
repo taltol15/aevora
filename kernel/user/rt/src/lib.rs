@@ -13,6 +13,8 @@ pub mod handles {
     pub const CONSOLE: u32 = 1;
     /// The clock service's request channel, if given (write + transfer).
     pub const CLOCK: u32 = 2;
+    /// The entropy service (random bytes from a hardware driver), if given.
+    pub const RANDOM: u32 = 3;
 }
 
 pub mod rights {

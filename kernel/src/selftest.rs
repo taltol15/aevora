@@ -191,10 +191,11 @@ fn console() -> TestResult {
     }
 }
 
-/// Run kernel tasks (a clock service) and user processes until `done` or a deadline.
+/// Run kernel services and user processes until `done` or a deadline.
 fn drive(max_ticks: u64, done: impl Fn() -> bool) {
     let mut ex = Executor::new();
     ex.add(services::clock_task());
+    ex.add(services::random_task());
     let deadline = arch::ticks() + max_ticks;
     while !done() && arch::ticks() < deadline {
         ex.run_until_done(1);
@@ -229,7 +230,7 @@ fn fault_isolation() -> TestResult {
     drive(200, || sched::info(pid).is_some_and(|p| !p.state.is_alive()));
     let p = finished(pid);
     let out = String::from_utf8_lossy(&p.output);
-    check!(matches!(&p.state, State::Faulted(w) if w.contains("page fault") && w.contains("touching 0x0")), "crash was stopped: {}", p.state.label());
+    check!(matches!(&p.state, State::Faulted(w) if w.starts_with("page fault on 0x0 ")), "crash was stopped: {}", p.state.label());
     check!(out.contains("about to write") && !out.contains("never prints"), "crash ran up to the bad write: {out:?}");
     Ok(())
 }
@@ -241,7 +242,7 @@ fn no_capability_no_access() -> TestResult {
     let p = finished(pid);
     check!(p.output.is_empty(), "snoop printed without a console handle");
     match &p.state {
-        State::Faulted(w) => check!(w.contains("touching 0xffffffff80000000"), "snoop stopped for the wrong reason: {w}"),
+        State::Faulted(w) => check!(w.starts_with("page fault on 0xffffffff80000000"), "snoop stopped for the wrong reason: {w}"),
         other => return Err(format!("isolation broken, snoop {}", other.label())),
     }
     Ok(())
@@ -262,6 +263,50 @@ fn preemption() -> TestResult {
     Ok(())
 }
 
+fn pci_bus() -> TestResult {
+    let devices = crate::pci::devices();
+    check!(!devices.is_empty(), "no PCI devices found");
+    check!(devices.iter().any(|d| d.class == 0x06 && d.subclass == 0x00), "no host bridge on the bus");
+    Ok(())
+}
+
+fn real_time_clock() -> TestResult {
+    let t = crate::rtc::now();
+    check!((2024..2100).contains(&t.year), "year {}", t.year);
+    check!((1..=12).contains(&t.month) && (1..=31).contains(&t.day), "date {t}");
+    check!(t.hour < 24 && t.minute < 60 && t.second < 60, "time {t}");
+    Ok(())
+}
+
+fn entropy_driver() -> TestResult {
+    let (mut a, mut b) = ([0u8; 64], [0u8; 64]);
+    crate::virtio::random(&mut a).map_err(|e| format!("virtio-rng: {e}"))?;
+    crate::virtio::random(&mut b).map_err(|e| format!("virtio-rng: {e}"))?;
+    check!(a != b && a.iter().any(|&x| x != 0), "the device returned the same bytes twice");
+    // And from user mode, through the entropy service.
+    let pid = start("dice", sched::standard_caps())?;
+    drive(200, || sched::info(pid).is_some_and(|p| !p.state.is_alive()));
+    let p = finished(pid);
+    let out = String::from_utf8_lossy(&p.output);
+    check!(matches!(p.state, State::Exited(0)) && out.contains("you rolled"), "dice: {} {out:?}", p.state.label());
+    Ok(())
+}
+
+fn block_driver() -> TestResult {
+    let info = crate::virtio::disk_info().ok_or("no virtio disk")?;
+    check!(info.sectors == 2048, "disk has {} sectors, expected 2048 (1 MiB)", info.sectors);
+    let mut s0 = [0u8; 512];
+    crate::virtio::read_sectors(0, &mut s0).map_err(|e| format!("read: {e}"))?;
+    check!(s0.starts_with(b"AEVORA-DISK v1"), "sector 0 has the disk label");
+    let pattern: Vec<u8> = (0..1024u32).map(|i| (i * 7 + 3) as u8).collect();
+    crate::virtio::write_sectors(1, &pattern).map_err(|e| format!("write: {e}"))?;
+    let mut back = [0u8; 1024];
+    crate::virtio::read_sectors(1, &mut back).map_err(|e| format!("read back: {e}"))?;
+    check!(back[..] == pattern[..], "two sectors written and read back");
+    check!(crate::virtio::read_sectors(2048, &mut s0) == Err(crate::virtio::Error::OutOfRange), "reads past the end are refused");
+    Ok(())
+}
+
 const TESTS: &[(&str, fn() -> TestResult)] = &[
     ("heap allocations", heap),
     ("physical frames", frames),
@@ -274,6 +319,10 @@ const TESTS: &[(&str, fn() -> TestResult)] = &[
     ("faulting program is isolated", fault_isolation),
     ("no capability, no access", no_capability_no_access),
     ("preemptive scheduling", preemption),
+    ("PCI bus scan", pci_bus),
+    ("real-time clock", real_time_clock),
+    ("virtio entropy driver", entropy_driver),
+    ("virtio block driver", block_driver),
 ];
 
 /// Run every test, print one line each. Returns (passed, failed).

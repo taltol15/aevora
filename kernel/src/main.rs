@@ -17,13 +17,16 @@ mod input;
 mod keyboard;
 mod memory;
 mod paging;
+mod pci;
 mod qemu;
+mod rtc;
 mod sched;
 mod selftest;
 mod serial;
 mod services;
 mod shell;
 mod task;
+mod virtio;
 
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -81,6 +84,8 @@ extern "C" fn kmain() -> ! {
     memory::init(hhdm, map.entries());
     paging::init();
     arch::init();
+    pci::init();
+    let drivers = virtio::init();
 
     if let Some(fb) = FRAMEBUFFER.get_response().and_then(|r| r.framebuffers().next()) {
         if fb.bpp() == 32 {
@@ -107,6 +112,7 @@ extern "C" fn kmain() -> ! {
             sched::register_program(&sched::short_name(path), image);
         }
     }
+    kcolor!(color::DIM, "pci: {} devices · drivers: {}\n", pci::devices().len(), if drivers.is_empty() { "none".into() } else { drivers.join(", ") });
     let programs = sched::programs();
     if !programs.is_empty() {
         let names: alloc::vec::Vec<_> = programs.iter().map(|(n, _)| n.as_str()).collect();
@@ -129,14 +135,22 @@ extern "C" fn kmain() -> ! {
 fn start_system() -> ! {
     // The shell may write to the clock service and pass that right on, but not read its requests.
     let shell_caps = Arc::new(Mutex::new(CapSpace::new()));
-    let clock_out = shell_caps
-        .lock()
-        .insert(Capability { object: Object::Channel(services::CLOCK.clone()), rights: Rights::WRITE | Rights::DUPLICATE | Rights::TRANSFER });
+    let client = Rights::WRITE | Rights::DUPLICATE | Rights::TRANSFER;
+    let handles = {
+        let mut s = shell_caps.lock();
+        shell::Services {
+            clock: s.insert(Capability { object: Object::Channel(services::CLOCK.clone()), rights: client }),
+            random: s.insert(Capability { object: Object::Channel(services::RANDOM.clone()), rights: client }),
+            disk: s.insert(Capability { object: Object::Channel(services::DISK.clone()), rights: client }),
+        }
+    };
 
     let mut executor = Executor::new();
     executor.add(services::clock_task());
+    executor.add(services::random_task());
+    executor.add(services::disk_task());
     executor.add(Task::new("statusbar", Arc::new(Mutex::new(CapSpace::new())), status_bar()));
-    executor.add(Task::new("shell", shell_caps.clone(), shell::run(shell_caps, clock_out)));
+    executor.add(Task::new("shell", shell_caps.clone(), shell::run(shell_caps, handles)));
     executor.run()
 }
 

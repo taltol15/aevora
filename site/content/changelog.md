@@ -4,6 +4,13 @@ description: What's new in each version of Aevora.
 ---
 # Changelog
 
+## 0.6 “Ring 3”
+- **Aevora Kernel runs programs.** Each program runs in user mode in its own address space, and the kernel switches between them every 10 ms, so one that never stops can't freeze the system. A program that crashes is stopped on its own.
+- **System calls checked by capabilities.** A program can print, ask services and send messages only through the handles it was given. One started with none can do nothing, and the self-tests prove it.
+- **First drivers:** PCI bus scan, a hardware random-number source, a virtual disk, and the real-time clock. Each runs as a service that programs reach through a handle.
+- New shell commands: `programs`, `run`, `ps`, `kill`, `date`, `lspci`, `random`, `disk`.
+- Fifteen kernel self-tests now run on every change, on BIOS and UEFI.
+
 ## 0.5 “Foundation”
 - **Aevora Kernel:** a new kernel written from scratch in Rust. It boots on BIOS and UEFI and has a graphical console, a shell, capability-based security, IPC between tasks, and self-tests that run on every change.
 - The intent bar shortcut (Ctrl/⌘ K) now works while an app has focus.

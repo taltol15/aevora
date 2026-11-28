@@ -1,6 +1,6 @@
 [package]
 name = "aevora-kernel"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 description = "Aevora Kernel: a small capability-based x86_64 kernel in Rust"
 publish = false

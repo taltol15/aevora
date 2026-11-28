@@ -94,6 +94,15 @@ impl State {
             State::Killed => "killed".into(),
         }
     }
+
+    /// One short phrase, for tables.
+    pub fn short(&self) -> String {
+        match self {
+            State::Waiting(_) => "waiting".into(),
+            State::Faulted(why) => alloc::format!("stopped ({})", why.split(" on ").next().unwrap_or(why).split(" (").next().unwrap_or(why)),
+            other => other.label(),
+        }
+    }
 }
 
 struct Process {
@@ -162,12 +171,16 @@ pub fn programs() -> Vec<(String, usize)> {
 }
 
 /// The handles a normal program starts with: 1 = console (write),
-/// 2 = the clock service (write, transfer, duplicate).
+/// 2 = the clock service, 3 = the entropy service (write, transfer, duplicate).
 pub fn standard_caps() -> CapSpace {
     let mut caps = CapSpace::new();
     caps.insert(Capability { object: Object::Console, rights: Rights::WRITE });
     caps.insert(Capability {
         object: Object::Channel(services::CLOCK.clone()),
+        rights: Rights::WRITE | Rights::TRANSFER | Rights::DUPLICATE,
+    });
+    caps.insert(Capability {
+        object: Object::Channel(services::RANDOM.clone()),
         rights: Rights::WRITE | Rights::TRANSFER | Rights::DUPLICATE,
     });
     caps
@@ -339,7 +352,7 @@ pub fn fault(frame: &mut TrapFrame, why: String) {
     let mut s = SCHED.lock();
     let Some(pid) = s.current else { return };
     if let Some(p) = s.procs.get_mut(&pid) {
-        crate::kcolor!(crate::console::color::WARN, "process {} ({}) stopped: {}\n", p.pid, p.name, why);
+        crate::kcolor!(crate::console::color::WARN, "{} ({}) stopped: {}\n", p.name, p.pid, why);
         p.state = State::Faulted(why);
     }
     switch_to_kernel(&mut s, frame);

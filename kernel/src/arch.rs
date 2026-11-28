@@ -293,9 +293,9 @@ extern "C" fn isr_dispatch(frame: &mut TrapFrame) {
             let cr2: u64;
             unsafe { asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags)) };
             let what = if v == 14 {
-                alloc::format!("{} at {:#x} touching {cr2:#x}", EXCEPTIONS[v as usize], frame.rip)
+                alloc::format!("{} on {cr2:#x} (ip {:#x})", EXCEPTIONS[v as usize], frame.rip)
             } else {
-                alloc::format!("{} at {:#x}", EXCEPTIONS[v as usize], frame.rip)
+                alloc::format!("{} (ip {:#x})", EXCEPTIONS[v as usize], frame.rip)
             };
             crate::sched::fault(frame, what);
         }

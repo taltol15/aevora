@@ -16,7 +16,7 @@ cargo build --release --quiet
 KERNEL=target/x86_64-unknown-none/release/aevora-kernel
 # User programs: a separate workspace, built for ring 3 at 0x400000.
 (cd user && cargo build --release --quiet)
-PROGRAMS="hello spinner crash snoop"
+PROGRAMS="hello spinner crash snoop dice"
 
 ROOT=target/iso_root
 rm -rf "$ROOT"

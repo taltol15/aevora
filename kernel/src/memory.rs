@@ -67,6 +67,17 @@ impl FrameAllocator {
         Some(frame)
     }
 
+    /// `n` physically contiguous, zeroed frames (for device queues). Never freed.
+    pub fn allocate_contiguous(&mut self, n: u64) -> Option<Frame> {
+        let region = self.regions.iter_mut().find(|r| r.next + n * PAGE_SIZE <= r.end)?;
+        let phys = region.next;
+        region.next += n * PAGE_SIZE;
+        self.allocated += n;
+        let frame = Frame { phys };
+        unsafe { core::ptr::write_bytes(frame.as_mut_ptr(), 0, (n * PAGE_SIZE) as usize) };
+        Some(frame)
+    }
+
     pub fn free(&mut self, frame: Frame) {
         debug_assert_eq!(frame.phys % PAGE_SIZE, 0);
         self.allocated -= 1;
@@ -129,6 +140,10 @@ pub fn init(hhdm_offset: u64, entries: &[&Entry]) {
 
 pub fn allocate_frame() -> Option<Frame> {
     FRAMES.lock().as_mut()?.allocate()
+}
+
+pub fn allocate_contiguous(n: u64) -> Option<Frame> {
+    FRAMES.lock().as_mut()?.allocate_contiguous(n)
 }
 
 pub fn free_frame(frame: Frame) {

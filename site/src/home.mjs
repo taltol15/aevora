@@ -94,7 +94,7 @@ export function home({ appUrl, version }) {
   <div class="feature-text">
     <p class="eyebrow">Aevora Kernel</p>
     <h2>Down to the metal.</h2>
-    <p>Underneath, a new kernel is growing, written from scratch in Rust. It boots on PC firmware (BIOS and UEFI) and has a graphical console and a shell. Its security is built on <b>capabilities</b>: nothing is reachable by name, and rights can only shrink. It's the same principle as app permissions, at the lowest level.</p>
+    <p>Underneath, a new kernel is growing, written from scratch in Rust. It boots on PC firmware (BIOS and UEFI), runs programs in their own protected memory, switches between them every 10 ms, and talks to hardware through drivers that run as services. Its security is built on <b>capabilities</b>: a program can only use what it was handed, and rights can only shrink. It's the same principle as app permissions, at the lowest level.</p>
     <a class="more" href="/docs/kernel/">Inside the kernel →</a>
   </div>
   <figure class="screen"><img src="/img/kernel.webp" alt="The Aevora Kernel shell" loading="lazy"></figure>
@@ -122,7 +122,7 @@ export function homeHe({ appUrl }) {
     ["Aevora ID וסנכרון", "נכנסים עם טביעת אצבע או זיהוי פנים, בלי סיסמה. הקבצים, המראה, המרחבים והאפליקציות שלך זהים בכל מכשיר. אפשר לעבוד גם בלי אינטרנט, והשינויים מתמזגים כשהחיבור חוזר, גם באותו פתק.", "/img/phone-habits.webp"],
     ["חנות האפליקציות", "כל אפליקציה רצה בבידוד מלא ומציגה מראש בדיוק מה היא יכולה לעשות. מה שלא ביקשה ואישרת, היא פשוט לא יכולה. כל חבילה חתומה ונבדקת לפני כל הפעלה.", "/img/consent.webp"],
     ["Aevora AI", "בינה מלאכותית כלולה בחשבון, בלי מפתח ובלי מנוי נוסף. משימות קטנות עוברות למודל מהיר ושורת הכוונה למודל חזק. כל אחד רואה את המכסה היומית שלו, והבעלים קובע את התקציב.", "/img/ai-settings.webp"],
-    ["Aevora Kernel", "מתחת לכל זה נבנית ליבת מערכת הפעלה חדשה, כתובה מאפס ב־Rust. היא עולה על מחשבים (BIOS ו־UEFI), ויש לה ממשק גרפי, shell ואבטחה מבוססת יכולות (capabilities): אותו עיקרון כמו הרשאות האפליקציות, ברמה הכי נמוכה.", "/img/kernel.webp"],
+    ["Aevora Kernel", "מתחת לכל זה נבנית ליבת מערכת הפעלה חדשה, כתובה מאפס ב־Rust. היא עולה על מחשבים (BIOS ו־UEFI), מריצה תוכניות כל אחת בזיכרון מוגן משלה, מחליפה ביניהן כל 10 אלפיות שנייה, ומדברת עם החומרה דרך דרייברים שרצים כשירותים. האבטחה מבוססת יכולות (capabilities): תוכנית יכולה להשתמש רק במה שקיבלה. אותו עיקרון כמו הרשאות האפליקציות, ברמה הכי נמוכה.", "/img/kernel.webp"],
   ];
   return `
 <section class="hero" dir="rtl">
