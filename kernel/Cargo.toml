@@ -1,0 +1,27 @@
+[package]
+name = "aevora-kernel"
+version = "0.5.0"
+edition = "2021"
+description = "Aevora Kernel: a small capability-based x86_64 kernel in Rust"
+publish = false
+
+[[bin]]
+name = "aevora-kernel"
+test = false
+bench = false
+
+[dependencies]
+limine = "0.5"
+x86_64 = { version = "0.15", default-features = false, features = ["instructions"] }
+spin = "0.9"
+linked_list_allocator = "0.10"
+pic8259 = "0.11"
+font8x8 = { version = "0.3", default-features = false, features = ["unicode"] }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+debug = 1

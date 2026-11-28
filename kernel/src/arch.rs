@@ -1,0 +1,307 @@
+//! CPU setup and interrupts for x86_64.
+//!
+//! - GDT with a TSS, so a double fault runs on its own known-good stack.
+//! - A hand-built IDT whose entries point at small assembly stubs. Every stub
+//!   saves the registers into a [`TrapFrame`] and calls [`isr_dispatch`].
+//!   (This avoids the nightly-only `x86-interrupt` ABI: the kernel builds on
+//!   stable Rust.)
+//! - The legacy PICs remapped to vectors 32–47, and the PIT at 100 Hz.
+use core::arch::{asm, global_asm};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+use pic8259::ChainedPics;
+use spin::{Lazy, Mutex};
+use x86_64::instructions::port::Port;
+use x86_64::instructions::segmentation::{Segment, CS, DS, ES, SS};
+use x86_64::instructions::tables::load_tss;
+use x86_64::structures::gdt::{Descriptor, GlobalDescriptorTable, SegmentSelector};
+use x86_64::structures::tss::TaskStateSegment;
+use x86_64::VirtAddr;
+
+pub const TIMER_HZ: u64 = 100;
+pub const VECTOR_TIMER: u64 = 32;
+pub const VECTOR_KEYBOARD: u64 = 33;
+
+// ── GDT + TSS ────────────────────────────────────────────────────────────
+
+const DOUBLE_FAULT_IST: u16 = 0;
+
+static TSS: Lazy<TaskStateSegment> = Lazy::new(|| {
+    static mut STACK: [u8; 32 * 1024] = [0; 32 * 1024];
+    let mut tss = TaskStateSegment::new();
+    let start = VirtAddr::from_ptr(core::ptr::addr_of!(STACK));
+    tss.interrupt_stack_table[DOUBLE_FAULT_IST as usize] = start + 32 * 1024u64;
+    tss
+});
+
+struct Gdt {
+    table: GlobalDescriptorTable,
+    code: SegmentSelector,
+    data: SegmentSelector,
+    tss: SegmentSelector,
+}
+
+static GDT: Lazy<Gdt> = Lazy::new(|| {
+    let mut table = GlobalDescriptorTable::new();
+    let code = table.append(Descriptor::kernel_code_segment());
+    let data = table.append(Descriptor::kernel_data_segment());
+    let tss = table.append(Descriptor::tss_segment(&TSS));
+    Gdt { table, code, data, tss }
+});
+
+// ── Interrupt stubs (assembly) ───────────────────────────────────────────
+
+/// Registers saved by the stubs, in memory order (lowest address first).
+#[repr(C)]
+#[derive(Debug)]
+pub struct TrapFrame {
+    pub r15: u64, pub r14: u64, pub r13: u64, pub r12: u64,
+    pub r11: u64, pub r10: u64, pub r9: u64, pub r8: u64,
+    pub rbp: u64, pub rdi: u64, pub rsi: u64, pub rdx: u64,
+    pub rcx: u64, pub rbx: u64, pub rax: u64,
+    pub vector: u64,
+    pub error_code: u64,
+    // Pushed by the CPU:
+    pub rip: u64, pub cs: u64, pub rflags: u64, pub rsp: u64, pub ss: u64,
+}
+
+macro_rules! stub_noerr {
+    ($n:literal) => {
+        concat!("isr_", $n, ":\n  push 0\n  push ", $n, "\n  jmp isr_common\n")
+    };
+}
+macro_rules! stub_err {
+    ($n:literal) => {
+        concat!("isr_", $n, ":\n  push ", $n, "\n  jmp isr_common\n")
+    };
+}
+
+global_asm!(
+    ".section .text",
+    "isr_common:",
+    "  push rax", "  push rbx", "  push rcx", "  push rdx", "  push rsi", "  push rdi", "  push rbp",
+    "  push r8", "  push r9", "  push r10", "  push r11", "  push r12", "  push r13", "  push r14", "  push r15",
+    "  mov rdi, rsp",
+    "  cld",
+    "  call {dispatch}",
+    "  pop r15", "  pop r14", "  pop r13", "  pop r12", "  pop r11", "  pop r10", "  pop r9", "  pop r8",
+    "  pop rbp", "  pop rdi", "  pop rsi", "  pop rdx", "  pop rcx", "  pop rbx", "  pop rax",
+    "  add rsp, 16",
+    "  iretq",
+    stub_noerr!(0), stub_noerr!(1), stub_noerr!(2), stub_noerr!(3), stub_noerr!(4), stub_noerr!(5),
+    stub_noerr!(6), stub_noerr!(7), stub_err!(8), stub_noerr!(9), stub_err!(10), stub_err!(11),
+    stub_err!(12), stub_err!(13), stub_err!(14), stub_noerr!(15), stub_noerr!(16), stub_err!(17),
+    stub_noerr!(18), stub_noerr!(19), stub_noerr!(20), stub_err!(21), stub_noerr!(22), stub_noerr!(23),
+    stub_noerr!(24), stub_noerr!(25), stub_noerr!(26), stub_noerr!(27), stub_noerr!(28), stub_err!(29),
+    stub_err!(30), stub_noerr!(31), stub_noerr!(32), stub_noerr!(33), stub_noerr!(34), stub_noerr!(35),
+    stub_noerr!(36), stub_noerr!(37), stub_noerr!(38), stub_noerr!(39), stub_noerr!(40), stub_noerr!(41),
+    stub_noerr!(42), stub_noerr!(43), stub_noerr!(44), stub_noerr!(45), stub_noerr!(46), stub_noerr!(47),
+    ".section .rodata",
+    ".balign 8",
+    ".global AEVORA_ISR_TABLE",
+    "AEVORA_ISR_TABLE:",
+    "  .quad isr_0, isr_1, isr_2, isr_3, isr_4, isr_5, isr_6, isr_7, isr_8, isr_9, isr_10, isr_11",
+    "  .quad isr_12, isr_13, isr_14, isr_15, isr_16, isr_17, isr_18, isr_19, isr_20, isr_21, isr_22, isr_23",
+    "  .quad isr_24, isr_25, isr_26, isr_27, isr_28, isr_29, isr_30, isr_31, isr_32, isr_33, isr_34, isr_35",
+    "  .quad isr_36, isr_37, isr_38, isr_39, isr_40, isr_41, isr_42, isr_43, isr_44, isr_45, isr_46, isr_47",
+    ".section .text",
+    dispatch = sym isr_dispatch,
+);
+
+extern "C" {
+    static AEVORA_ISR_TABLE: [u64; 48];
+}
+
+// ── IDT ──────────────────────────────────────────────────────────────────
+
+#[repr(C, packed)]
+#[derive(Clone, Copy)]
+struct Gate {
+    offset_low: u16,
+    selector: u16,
+    ist: u8,
+    type_attr: u8,
+    offset_mid: u16,
+    offset_high: u32,
+    reserved: u32,
+}
+
+impl Gate {
+    const MISSING: Gate = Gate { offset_low: 0, selector: 0, ist: 0, type_attr: 0, offset_mid: 0, offset_high: 0, reserved: 0 };
+
+    fn interrupt(handler: u64, selector: u16, ist: u8) -> Gate {
+        Gate {
+            offset_low: handler as u16,
+            selector,
+            ist,
+            type_attr: 0x8E, // present, ring 0, 64-bit interrupt gate
+            offset_mid: (handler >> 16) as u16,
+            offset_high: (handler >> 32) as u32,
+            reserved: 0,
+        }
+    }
+}
+
+#[repr(C, align(16))]
+struct Idt([Gate; 256]);
+
+static IDT: Mutex<Idt> = Mutex::new(Idt([Gate::MISSING; 256]));
+
+#[repr(C, packed)]
+struct DescriptorTablePointer {
+    limit: u16,
+    base: u64,
+}
+
+// ── PIC, PIT, counters ───────────────────────────────────────────────────
+
+static PICS: Mutex<ChainedPics> = Mutex::new(unsafe { ChainedPics::new(32, 40) });
+
+static TICKS: AtomicU64 = AtomicU64::new(0);
+static BREAKPOINTS: AtomicU64 = AtomicU64::new(0);
+/// Bumped by every hardware interrupt; the executor uses it to know when to re-poll.
+pub static EVENTS: AtomicU64 = AtomicU64::new(0);
+
+/// Raw PS/2 scancodes from the keyboard interrupt, drained by the keyboard task.
+pub struct ScancodeQueue {
+    buf: [core::sync::atomic::AtomicU8; 128],
+    head: AtomicUsize,
+    tail: AtomicUsize,
+}
+
+impl ScancodeQueue {
+    const fn new() -> Self {
+        #[allow(clippy::declare_interior_mutable_const)]
+        const Z: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+        Self { buf: [Z; 128], head: AtomicUsize::new(0), tail: AtomicUsize::new(0) }
+    }
+    /// Called only from the keyboard interrupt (single producer).
+    fn push(&self, b: u8) {
+        let t = self.tail.load(Ordering::Relaxed);
+        let next = (t + 1) % self.buf.len();
+        if next != self.head.load(Ordering::Acquire) {
+            self.buf[t].store(b, Ordering::Relaxed);
+            self.tail.store(next, Ordering::Release);
+        }
+    }
+    /// Called only from the keyboard task (single consumer).
+    pub fn pop(&self) -> Option<u8> {
+        let h = self.head.load(Ordering::Relaxed);
+        if h == self.tail.load(Ordering::Acquire) {
+            return None;
+        }
+        let b = self.buf[h].load(Ordering::Relaxed);
+        self.head.store((h + 1) % self.buf.len(), Ordering::Release);
+        Some(b)
+    }
+}
+
+pub static SCANCODES: ScancodeQueue = ScancodeQueue::new();
+
+pub fn ticks() -> u64 {
+    TICKS.load(Ordering::Relaxed)
+}
+
+pub fn uptime_ms() -> u64 {
+    ticks() * 1000 / TIMER_HZ
+}
+
+pub fn breakpoints() -> u64 {
+    BREAKPOINTS.load(Ordering::Relaxed)
+}
+
+// ── Setup ────────────────────────────────────────────────────────────────
+
+pub fn init() {
+    let gdt = &*GDT;
+    gdt.table.load();
+    unsafe {
+        CS::set_reg(gdt.code);
+        DS::set_reg(gdt.data);
+        ES::set_reg(gdt.data);
+        SS::set_reg(gdt.data);
+        load_tss(gdt.tss);
+    }
+
+    {
+        let mut idt = IDT.lock();
+        let table = unsafe { &*core::ptr::addr_of!(AEVORA_ISR_TABLE) };
+        for (vector, &handler) in table.iter().enumerate() {
+            let ist = if vector == 8 { DOUBLE_FAULT_IST as u8 + 1 } else { 0 };
+            idt.0[vector] = Gate::interrupt(handler, gdt.code.0, ist);
+        }
+        let ptr = DescriptorTablePointer { limit: (core::mem::size_of::<Idt>() - 1) as u16, base: idt.0.as_ptr() as u64 };
+        unsafe { asm!("lidt [{}]", in(reg) &ptr, options(readonly, nostack, preserves_flags)) };
+    }
+
+    unsafe {
+        let mut pics = PICS.lock();
+        pics.initialize();
+        // Unmask timer (IRQ0), keyboard (IRQ1) and the cascade (IRQ2) only.
+        pics.write_masks(0b1111_1000, 0b1111_1111);
+
+        // PIT channel 0, rate generator, at TIMER_HZ.
+        let divisor = (1_193_182 / TIMER_HZ) as u16;
+        Port::<u8>::new(0x43).write(0x36);
+        Port::<u8>::new(0x40).write(divisor as u8);
+        Port::<u8>::new(0x40).write((divisor >> 8) as u8);
+    }
+    x86_64::instructions::interrupts::enable();
+}
+
+const EXCEPTIONS: [&str; 32] = [
+    "divide error", "debug", "non-maskable interrupt", "breakpoint", "overflow", "bound range exceeded",
+    "invalid opcode", "device not available", "double fault", "coprocessor segment overrun", "invalid TSS",
+    "segment not present", "stack-segment fault", "general protection fault", "page fault", "reserved",
+    "x87 floating point", "alignment check", "machine check", "SIMD floating point", "virtualization",
+    "control protection", "reserved", "reserved", "reserved", "reserved", "reserved", "reserved",
+    "hypervisor injection", "VMM communication", "security", "reserved",
+];
+
+extern "C" fn isr_dispatch(frame: &mut TrapFrame) {
+    match frame.vector {
+        3 => {
+            // int3: recoverable. Used by the self-test to prove exceptions return.
+            BREAKPOINTS.fetch_add(1, Ordering::Relaxed);
+        }
+        v if v < 32 => {
+            let cr2: u64;
+            unsafe { asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags)) };
+            panic!(
+                "CPU exception: {} (vector {}, error {:#x}) at {:#x}{}",
+                EXCEPTIONS[v as usize], v, frame.error_code, frame.rip,
+                if v == 14 { alloc::format!(", address {cr2:#x}") } else { alloc::string::String::new() }
+            );
+        }
+        VECTOR_TIMER => {
+            TICKS.fetch_add(1, Ordering::Relaxed);
+            EVENTS.fetch_add(1, Ordering::Release);
+            unsafe { PICS.lock().notify_end_of_interrupt(VECTOR_TIMER as u8) };
+        }
+        VECTOR_KEYBOARD => {
+            let scancode = unsafe { Port::<u8>::new(0x60).read() };
+            SCANCODES.push(scancode);
+            EVENTS.fetch_add(1, Ordering::Release);
+            unsafe { PICS.lock().notify_end_of_interrupt(VECTOR_KEYBOARD as u8) };
+        }
+        v => unsafe { PICS.lock().notify_end_of_interrupt(v as u8) },
+    }
+}
+
+/// Sleep the CPU until the next interrupt.
+pub fn wait_for_interrupt() {
+    x86_64::instructions::interrupts::enable_and_hlt();
+}
+
+pub fn halt_forever() -> ! {
+    loop {
+        x86_64::instructions::interrupts::disable();
+        x86_64::instructions::hlt();
+    }
+}
+
+/// Reset the machine through the keyboard controller.
+pub fn reboot() -> ! {
+    unsafe { Port::<u8>::new(0x64).write(0xFE) };
+    halt_forever()
+}

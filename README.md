@@ -4,7 +4,7 @@
 
 Aevora has no start menu. You press <kbd>⌘/Ctrl K</kbd> (or tap **Ask Aevora**) and say what you want. The OS opens things, restyles itself, arranges your windows, or builds a live UI *surface* for you on the spot. It works in English, Hebrew, or any other language your AI provider speaks.
 
-> Status: **0.4 "Intelligence"**. Milestones 1–4 are done: Core + OS shell; Aevora ID, Cloud and Sync; Aevora Store + app SDK; Aevora AI. Aevora runs in any modern browser and installs as a PWA.
+> Status: **0.5 "Foundation"**. Milestones 1–4 are done: Core + OS shell; Aevora ID, Cloud and Sync; Aevora Store + app SDK; Aevora AI. Milestone 5 has started: the Aevora Kernel, written in Rust, boots on BIOS and UEFI. Aevora runs in any modern browser and installs as a PWA.
 
 | AI-generated surface | Aevora ID: link a device | Synced note on a phone |
 |---|---|---|
@@ -81,6 +81,17 @@ node packages/sdk/bin/aevora-app.mjs new my-app
 node packages/sdk/bin/aevora-app.mjs pack my-app   # then Store → Developer → Publish
 ```
 
+### Aevora Kernel
+
+```bash
+cd kernel && scripts/run.sh            # boots the kernel in QEMU
+scripts/run.sh selftest                 # runs its self-tests (BIOS); AEVORA_UEFI=1 for UEFI
+```
+
+![Aevora Kernel](docs/screenshots/kernel.png)
+
+Details, design and roadmap: **[docs/KERNEL.md](docs/KERNEL.md)**.
+
 ## Things to try
 
 - “make it feel like a calm forest at night”
@@ -104,7 +115,7 @@ node packages/sdk/bin/aevora-app.mjs pack my-app   # then Store → Developer �
 | **Aevora Sync** | Offline-first sync built on Yjs CRDTs | ✅ `packages/sync` + `apps/shell/src/cloud` |
 | **Aevora Store** | Sandboxed apps with permissions, signed packages, publishing, SDK + CLI | ✅ `packages/sdk`, `apps/cloud`, Store app |
 | **Aevora Workspace** | Files, docs and a terminal in the cloud | Partly here (Files, Notes, Terminal) |
-| **Aevora Kernel** | A capability-based Rust microkernel for devices Aevora fully owns | Planned (M5) |
+| **Aevora Kernel** | Capability-based Rust kernel: boots on BIOS/UEFI, graphical console, shell, IPC, self-tests in CI | 🚧 `kernel/` ([docs/KERNEL.md](docs/KERNEL.md)) |
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the pieces fit together and the roadmap.
 
@@ -117,6 +128,7 @@ packages/core     Framework-free core: themes, surfaces, actions, VFS, offline i
 packages/ai       AI service: provider adapters (Anthropic, OpenAI, Ollama) + routing
 packages/sync     Sync document schema and wire protocol, shared by client and server
 packages/sdk      App SDK: manifest, permissions, sandbox host, signing, `aevora-app` CLI
+kernel            Aevora Kernel (Rust, no_std): boot, interrupts, memory, capabilities, tasks, shell
 examples/apps     Example apps (they also fill the Store on first start)
 docs/             Architecture and roadmap
 ```

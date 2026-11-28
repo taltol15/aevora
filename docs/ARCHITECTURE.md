@@ -45,7 +45,7 @@
 | **M2: Continuity** ✅ | Aevora ID (passkeys, device linking, sessions, encrypted key vault), Aevora Cloud (Hono + PostgreSQL, AI relay, Docker), Aevora Sync (Yjs CRDTs; files, theme, spaces and AI preferences sync live and offline-first) |
 | **M3: Ecosystem** ✅ | App SDK (manifest, permissions, `aevora` API, CLI), sandboxed app runtime, Aevora Store (publish, browse, signed packages), installed apps + app data sync |
 | **M4: Aevora AI** ✅ | Managed AI on Aevora Cloud (no key for users), tiered model routing, metered per-person and server budgets, invite-only sign-up with an owner role. Still to come: on-device small models and natural-language automations |
-| **M5: Aevora Kernel** | Capability-based Rust microkernel: QEMU first, then x86-64 PCs and Raspberry Pi. It hosts the same Core API, so the shell and apps run unchanged |
+| **M5: Aevora Kernel** 🚧 | Done: Rust kernel booting on BIOS and UEFI via Limine; GDT/IDT on stable Rust; frame allocator and heap; capabilities with rights and transfer; channels; async tasks; graphical console and shell; self-tests in CI. Next: user mode, preemption, virtio drivers as services, then the Core API so the shell and apps run on it. See [KERNEL.md](KERNEL.md) |
 
 ## Aevora ID, Cloud and Sync (M2)
 

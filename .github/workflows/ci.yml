@@ -36,3 +36,19 @@ jobs:
           AEVORA_TEST_DATABASE_URL: postgres://aevora:aevora@localhost:5432/aevora_test
       - run: pnpm build
       - run: docker build -t aevora .
+
+  kernel:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: kernel
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust bare-metal target
+        run: rustup target add x86_64-unknown-none
+      - name: QEMU, UEFI firmware and ISO tools
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf xorriso
+      - name: Self-tests on BIOS
+        run: scripts/run.sh selftest
+      - name: Self-tests on UEFI
+        run: AEVORA_UEFI=1 scripts/run.sh selftest
