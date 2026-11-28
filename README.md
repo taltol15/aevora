@@ -4,7 +4,7 @@
 
 Aevora has no start menu. You press <kbd>⌘/Ctrl K</kbd> (or tap **Ask Aevora**) and say what you want. The OS opens things, restyles itself, arranges your windows, or builds a live UI *surface* for you on the spot. It works in English, Hebrew, or any other language your AI provider speaks.
 
-> Status: **0.7 "Connected"**. Milestones 1–4 are done: Core + OS shell; Aevora ID, Cloud and Sync; Aevora Store + app SDK; Aevora AI. Milestone 5 is under way: the Aevora Kernel, written in Rust, boots on BIOS and UEFI, runs programs in user mode with preemptive scheduling, keeps files on its own file system, and talks to the network (DHCP, DNS, TCP). Aevora runs in any modern browser and installs as a PWA.
+> Status: **0.8 "Windows"**. Milestones 1–4 are done: Core + OS shell; Aevora ID, Cloud and Sync; Aevora Store + app SDK; Aevora AI. Milestone 5 is under way: the Aevora Kernel, written in Rust, boots on BIOS and UEFI, runs programs in user mode with preemptive scheduling, keeps files on its own file system, talks to the network (DHCP, DNS, TCP, TLS), and has windows and a mouse. Aevora runs in any modern browser and installs as a PWA.
 
 | AI-generated surface | Aevora ID: link a device | Synced note on a phone |
 |---|---|---|
@@ -86,7 +86,8 @@ node packages/sdk/bin/aevora-app.mjs pack my-app   # then Store → Developer �
 ```bash
 cd kernel && scripts/run.sh            # boots the kernel in QEMU
 scripts/run.sh selftest                 # runs its self-tests (BIOS); AEVORA_UEFI=1 for UEFI
-# in the kernel shell: run hello · run snoop · ps · ls · write note.txt hi · ping 10.0.2.2 · fetch http://10.0.2.100/
+# in the kernel shell: run hello · run snoop · ps · ls · ping 10.0.2.2 · fetch http://10.0.2.100/
+# with the mouse: click Clock or Sketch in the top bar
 ```
 
 ![Aevora Kernel](docs/screenshots/kernel.png)
@@ -116,7 +117,7 @@ Details, design and roadmap: **[docs/KERNEL.md](docs/KERNEL.md)**.
 | **Aevora Sync** | Offline-first sync built on Yjs CRDTs | ✅ `packages/sync` + `apps/shell/src/cloud` |
 | **Aevora Store** | Sandboxed apps with permissions, signed packages, publishing, SDK + CLI | ✅ `packages/sdk`, `apps/cloud`, Store app |
 | **Aevora Workspace** | Files, docs and a terminal in the cloud | Partly here (Files, Notes, Terminal) |
-| **Aevora Kernel** | Capability-based Rust kernel: boots on BIOS/UEFI, user-mode processes with preemption, syscalls gated by capabilities, PCI + virtio drivers as services, AevFS, TCP/IP, self-tests in CI | 🚧 `kernel/` ([docs/KERNEL.md](docs/KERNEL.md)) |
+| **Aevora Kernel** | Capability-based Rust kernel: boots on BIOS/UEFI, user-mode processes with preemption, syscalls gated by capabilities, PCI + virtio drivers as services, AevFS, TCP/IP + TLS, a compositor with windows, self-tests in CI | 🚧 `kernel/` ([docs/KERNEL.md](docs/KERNEL.md)) |
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the pieces fit together and the roadmap.
 

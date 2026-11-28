@@ -1,6 +1,6 @@
 # Aevora Kernel
 
-The bottom layer of Aevora OS: a small x86_64 kernel written from scratch in Rust (stable toolchain, `no_std`). It boots on real PC firmware (BIOS and UEFI) through the Limine bootloader. It runs programs in user mode, each in its own address space, schedules them preemptively, keeps files on a disk, talks to the network, and reaches hardware through drivers that are ordinary services. Today it runs in QEMU with a graphical console, a shell and self-tests.
+The bottom layer of Aevora OS: a small x86_64 kernel written from scratch in Rust (stable toolchain, `no_std`). It boots on real PC firmware (BIOS and UEFI) through the Limine bootloader. It runs programs in user mode, each in its own address space, schedules them preemptively, keeps files on a disk, talks to the network over TCP and TLS, shows programs in windows you move with the mouse, and reaches hardware through drivers that are ordinary services. Today it runs in QEMU, with a shell in a Terminal window and self-tests.
 
 ![Aevora Kernel](screenshots/kernel.png)
 
@@ -35,7 +35,7 @@ AEVORA_UEFI=1 scripts/run.sh selftest   # same, booting through UEFI firmware
 | `net` | Network card, address, gateway and DNS server (from DHCP) |
 | `ping <host>` | Four echo requests |
 | `host <name>` | Look a name up with DNS |
-| `fetch <url>` | Download a web page over TCP (`http://` only) and show it |
+| `fetch <url>` | Download a web page over TCP, `http://` or `https://` (TLS, certificate checked) |
 | `disk`, `disk read <s>`, `disk write <s> <text>` | The raw **disk service** (virtio-blk driver): size, or one 512-byte sector |
 | `mem` | Heap and physical memory use |
 | `uptime` | Asks the **clock service** over IPC, using a reply channel the shell creates and passes as a capability |
@@ -53,6 +53,8 @@ AEVORA_UEFI=1 scripts/run.sh selftest   # same, booting through UEFI firmware
 | `hello` | Prints through its console handle and asks the clock service the time over IPC |
 | `dice` | Rolls two dice with bytes from the hardware entropy driver, reached through handle 3 |
 | `files` | Lists the disk and reads `welcome.txt` through handle 4, then tries to write a file. Handle 4 is read-only, so the file service refuses |
+| `clock` | A window with the time, from the real-time clock. Click **Clock** in the top bar |
+| `sketch` | A window to draw in with the mouse; keys `r g b y w` pick colors, `c` clears. Click **Sketch** in the top bar |
 | `spinner` | Computes forever and never yields. The shell stays responsive anyway: that's preemption |
 | `crash` | Writes to address 0. The kernel stops it; nothing else notices |
 | `snoop` | Started with **no capabilities**. It tries to print, to guess handle numbers, to make the kernel copy kernel memory for it, and to read kernel memory itself. All four fail, and the last one stops it |
@@ -60,20 +62,22 @@ AEVORA_UEFI=1 scripts/run.sh selftest   # same, booting through UEFI firmware
 ## Design
 
 ```
- ring 3   hello  dice  files  spinner  crash  snoop        one address space each,
-          {1 console, 2 clock, 3 random, 4 files read-only}  snoop: {} (nothing)
+ ring 3   hello  dice  files  clock  sketch  spinner  crash  snoop     one address space each,
+          {1 console, 2 clock, 3 random, 4 files read-only, 5 windows}  snoop: {} (nothing)
  ─────────────── int 0x80 system calls, checked against the caller's handles ───────────────
  ring 0   ┌──────────── kernel tasks (async) ─────────────────────────────┐
-          │ shell  clock  random  disk  files  files-ro  net  status bar  │
+          │ shell  clock  random  disk  files  files-ro  net  windows  bar │
           └───────┬───────────────────────┬───────────────┬───────────────┘
                   │ channels (bytes + capabilities)        │
           sched.rs   processes, syscalls, round-robin preemption (10 ms)
           paging.rs  per-process page tables    elf.rs  program loader
+          wm.rs      compositor + window service    mouse.rs  PS/2 mouse
           fs.rs      AevFS on the disk          net.rs  ARP, IPv4, ICMP, UDP, DHCP, DNS, TCP
+          tls.rs     TLS 1.3/1.2 (rustls, no_std) over the kernel's TCP
           virtio.rs  virtqueues, rng + blk + net    pci.rs  bus scan    rtc.rs  CMOS clock
           cap.rs     capabilities, rights, channels, transfer
           task.rs    executor: poll, lend the CPU to processes, else hlt
-          memory.rs  frames + 16 MiB heap       arch.rs GDT/TSS/IDT, PIC, PIT
+          memory.rs  frames + 64 MiB heap       arch.rs GDT/TSS/IDT, PIC, PIT
                   Limine (BIOS / UEFI) → kmain, programs loaded as modules
 ```
 
@@ -100,7 +104,7 @@ The clock service answers on it and drops it. The service never gets read access
 
 Each process gets its own 4-level page table. The upper half (kernel code, heap, all physical memory) is shared but mapped **without the user bit**, so ring 3 can't touch it. The lower half holds the program (loaded from a static ELF64 file at 0x400000) and a 64 KiB stack. The ELF loader treats the file as untrusted: every offset and size is checked, segments must stay in user space, and the entry point must be inside the program.
 
-Programs are built in `kernel/user/` (a separate Rust workspace with a tiny runtime, `aevora-rt`) and handed to the kernel by the bootloader as modules. A normal program starts with four handles: 1 the console, 2 the clock service, 3 the entropy service, 4 the files (read-only).
+Programs are built in `kernel/user/` (a separate Rust workspace with a tiny runtime, `aevora-rt`) and handed to the kernel by the bootloader as modules. A normal program starts with five handles: 1 the console, 2 the clock service, 3 the entropy service, 4 the files (read-only), 5 the window service.
 
 ### System calls
 
@@ -119,8 +123,9 @@ Programs are built in `kernel/user/` (a separate Rust workspace with a tiny runt
 | 8 | `dup(handle, rights)` → handle | `d`, and no new rights |
 | 9 | `close(handle)` | — |
 | 10 | `uptime()` → ms | — |
+| 11 | `try_recv(handle, buf, len)` | like `recv`, but returns −7 (empty) instead of waiting |
 
-Errors: −1 no such handle, −2 missing rights, −3 bad address, −4 full, −5 no such call, −6 wrong kind of object. Every buffer is checked against the process's page table before the kernel copies it (at most 4 KiB per call), so a process can't make the kernel read or write memory the process itself can't reach.
+Errors: −1 no such handle, −2 missing rights, −3 bad address, −4 full, −5 no such call, −6 wrong kind of object, −7 nothing waiting. Every buffer is checked against the process's page table before the kernel copies it (at most 4 KiB per call), so a process can't make the kernel read or write memory the process itself can't reach.
 
 ### Scheduling
 
@@ -137,6 +142,7 @@ A CPU exception in ring 3 (page fault, invalid opcode, general protection…) st
 | `virtio.rs` block | virtio-blk: a disk | the **disk service** channel: `info`, `read <s>`, `write <s> <text>`; and AevFS |
 | `virtio.rs` network | virtio-net: an Ethernet card | the network stack and the **net service** |
 | `rtc.rs` | CMOS real-time clock | the clock service: `date` |
+| `mouse.rs` | PS/2 mouse (IRQ 12) | the window manager |
 
 The virtio drivers share virtqueues with the device in physically contiguous memory. The disk and entropy drivers submit one request at a time and wait for it; the network driver keeps 16 receive buffers posted and collects frames as they arrive. Each driver sits behind a service task. Clients only ever hold a write handle to the service's channel: a program that wasn't given handle 3 can't get random bytes, and no program can reach the raw disk or the network.
 
@@ -162,6 +168,45 @@ The **file service** answers `list`, `read`, `write`, `delete` and `df`. It list
 The stack is in `net.rs`: Ethernet, ARP (it answers and resolves), IPv4 with checksums, ICMP echo (it answers pings and sends them), UDP, a **DHCP** client that runs at boot, a **DNS** resolver, and a **TCP** client with retransmission, used by `fetch` for HTTP/1.0. Waiting operations are `async`: the net service checks the card each time the executor polls it, so waiting for an answer never blocks the shell or other programs.
 
 Under QEMU's user networking the kernel gets `10.0.2.15`, the gateway `10.0.2.2` answers pings, and DNS goes through `10.0.2.3` to the host's resolver. For the self-test, QEMU forwards `10.0.2.100:80` to `scripts/test-http.sh`, a tiny HTTP responder, so the TCP test needs no internet.
+
+### TLS
+
+`fetch https://…` runs TLS over the kernel's own TCP. The protocol is [rustls](https://github.com/rustls/rustls) in `no_std` mode, with the portable RustCrypto primitives (the kernel is built without SSE, so the crypto crates are told to use their plain-integer code paths). The kernel provides the rest:
+
+- **Trust:** Mozilla's root certificates (`webpki-roots`), compiled in. `net` shows how many.
+- **Time:** certificates are checked against the real-time clock.
+- **Randomness:** keys come from the virtio entropy driver, with the CPU's RDRAND as a fallback.
+
+rustls's "unbuffered" API leaves all I/O to the caller, which fits a kernel: rustls says what to send and when it needs more bytes, and the network service moves them.
+
+The self-test boots with a throwaway certificate authority made by `scripts/make-test-certs.sh`. That CA is a boot module of the **self-test ISO only**, never of the normal one. QEMU forwards three addresses to `scripts/test-https.py`, a TLS server that runs over stdin/stdout. `10.0.2.101` must work, `10.0.2.102` presents a certificate for another name and must be refused, and `10.0.2.103` is self-signed and must be refused.
+
+### Windows
+
+The screen is composed in RAM: wallpaper, windows back to front, the top bar, the pointer. Only the changed area is copied to the framebuffer. The shell runs in the **Terminal** window, and the top bar has launchers for Clock and Sketch.
+
+- **Mouse:** click a window to bring it forward and give it the keyboard. Drag a title bar to move the window; the × closes a program's window.
+- **A window is a capability.** A program sends `create W H title` to the **window service** (handle 5), along with a write handle to its own event channel. The answer carries a write handle to a new, private **draw channel**. Holding that handle is the only way to draw in that window. The program's keys and clicks come back on its event channel.
+- **Lifetime:** when a program ends, its handle to the draw channel goes away, and the window manager removes the window.
+
+Drawing is lines of text, many per message (up to 4 KiB):
+
+```
+clear RRGGBB
+rect X Y W H RRGGBB
+text X Y RRGGBB SCALE some text
+title some title
+```
+
+Events: `key <char>` (or `key enter`, `key backspace`, `key escape`…), `click X Y`, `drag X Y` (the mouse moving with the button down), `close`. In Rust, `aevora_rt::gui::Window` wraps all of this:
+
+```rust
+let win = Window::create(320, 200, "Hello")?;
+win.draw(b"clear 12142a\ntext 20 20 eef0ff 3 Hi!\n")?;
+while let Some(event) = win.wait_event() {
+    if event == Event::Close { break; }
+}
+```
 
 ### Interrupts without nightly Rust
 
@@ -209,11 +254,14 @@ Add a `[[bin]]` entry for it in `kernel/user/programs/Cargo.toml` and its name t
 | files from user mode, read-only | `files` lists and reads; its write is refused and nothing reaches the disk |
 | network: DHCP, ping, TCP + HTTP | DHCP gives 10.0.2.15 via 10.0.2.2, the gateway answers ping, a page is fetched over TCP |
 | DNS answer parsing | An A record after a CNAME with name compression, NXDOMAIN, foreign answers ignored, truncated answers rejected |
+| TLS: https, wrong name, untrusted issuer | A page over TLS from a server signed by the test CA; a certificate for another name and a self-signed one are both refused |
+| mouse packets | Sync bit, three-byte packets, negative movement, buttons |
+| windows: draw, click, move, close | `sketch` draws through its window capability, a click reaches it and it draws there, dragging the title bar moves the window, closing it ends the program, and killing `clock` removes its window |
 
 ## What's next
 
-1. **Interrupt-driven drivers**, a block cache, and directories in AevFS.
-2. **TCP server side and TLS**, so the kernel can talk to Aevora Cloud.
-3. **virtio-gpu** and a compositor service, so programs get windows instead of a text console.
+1. **Aevora Cloud from the kernel:** sign in with Aevora ID and sync files over TLS.
+2. **Interrupt-driven drivers**, a block cache, and directories in AevFS.
+3. **More for windows:** fonts with real glyph shapes, resizing, and a file manager.
 4. **SMP:** use every CPU core.
 5. **Aevora on Aevora:** run the OS shell on the kernel, with the same Core API the web version uses.

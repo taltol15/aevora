@@ -4,6 +4,12 @@ description: What's new in each version of Aevora.
 ---
 # Changelog
 
+## 0.8 “Windows”
+- **Windows and a mouse.** The kernel now has a desktop. The shell runs in a Terminal window, programs open their own windows, and you can move, focus and close them with the mouse. Two new programs show it off: a live **Clock** and **Sketch**, for drawing. Start them from the top bar.
+- **Each window is a permission.** A program can draw only in windows it was given, and its window disappears when it ends.
+- **Secure downloads.** `fetch` opens `https://` pages. The kernel checks the site's certificate against the same trusted authorities as web browsers, using its own clock and random-number source.
+- 22 kernel self-tests on every change, on BIOS and UEFI, including TLS and windows.
+
 ## 0.7 “Connected”
 - **Files that stay.** The kernel has its own file system, AevFS, on a virtual disk. Files survive reboots. Programs can read them through a read-only handle, and only the shell can change them.
 - **Networking.** A network driver and a new network stack: the kernel gets its address by DHCP, answers and sends pings, looks up names, and downloads web pages over TCP.
