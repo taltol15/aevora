@@ -1,6 +1,6 @@
 # ◆ Aevora
 
-**An operating system that forms around you.** Cloud-native, AI-native, and built to run on any device, from a desktop to a phone.
+**An operating system that forms around you.** Website, guide and help: [aevora-site-production.up.railway.app](https://aevora-site-production.up.railway.app). Cloud-native, AI-native, and built to run on any device, from a desktop to a phone.
 
 Aevora has no start menu. You press <kbd>⌘/Ctrl K</kbd> (or tap **Ask Aevora**) and say what you want. The OS opens things, restyles itself, arranges your windows, or builds a live UI *surface* for you on the spot. It works in English, Hebrew, or any other language your AI provider speaks.
 
@@ -129,6 +129,7 @@ packages/ai       AI service: provider adapters (Anthropic, OpenAI, Ollama) + ro
 packages/sync     Sync document schema and wire protocol, shared by client and server
 packages/sdk      App SDK: manifest, permissions, sandbox host, signing, `aevora-app` CLI
 kernel            Aevora Kernel (Rust, no_std): boot, interrupts, memory, capabilities, tasks, shell
+site              The website: product pages, guide, help center; built from site/content + docs/
 examples/apps     Example apps (they also fill the Store on first start)
 docs/             Architecture and roadmap
 ```
