@@ -20,9 +20,10 @@ ENV NODE_ENV=production \
     AEVORA_SHELL_DIR=/app/apps/shell/dist \
     AEVORA_DATA_DIR=/data
 COPY --from=build /app /app
+# /data holds embedded-database files when DATABASE_URL is not set. Mount a volume there
+# (docker compose does); hosted platforms like Railway use PostgreSQL instead.
 RUN mkdir -p /data && chown node:node /data
 USER node
-VOLUME ["/data"]
 EXPOSE 8787
 WORKDIR /app/apps/cloud
 CMD ["node", "--import", "tsx", "src/main.ts"]
