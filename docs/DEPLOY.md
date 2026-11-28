@@ -62,5 +62,8 @@ Put it behind an HTTPS reverse proxy (Caddy, nginx, Cloudflare Tunnel), and set 
 | `AEVORA_TRUST_PROXY` | no | `1` behind a reverse proxy (automatic on Railway) |
 | `AEVORA_STORE_KEY` | no | Ed25519 PKCS#8 key (base64) to sign Store packages. If it isn't set, one is created and kept, encrypted, in the database |
 | `AEVORA_SEED_DIR` | no | Folder of apps to publish on start (default `examples/apps`; `none` to skip) |
+| `ANTHROPIC_API_KEY` | no | Turns on Aevora AI for everyone signed in |
+| `AEVORA_AI_DAILY_USD` / `AEVORA_AI_OWNER_DAILY_USD` / `AEVORA_AI_MONTHLY_USD` | no | Spend caps in dollars (defaults 0.5 / 5 / 20) |
+| `AEVORA_REGISTRATION` | no | `invite` (default in production) or `open` |
 
 Production mode turns on automatically on Railway or with `NODE_ENV=production` (the Docker image sets it). In production the server refuses to start without `DATABASE_URL` and `AEVORA_VAULT_KEY`, so data can't silently land on a throwaway disk.

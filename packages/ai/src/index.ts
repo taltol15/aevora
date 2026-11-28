@@ -5,6 +5,7 @@ export * from "./types.js";
 
 /** Adapters load on first use, so the shell boots without any provider SDK. */
 const ADAPTERS: Record<Exclude<ProviderId, "local">, () => Promise<ProviderAdapter>> = {
+  aevora: () => import("./anthropic.js").then((m) => m.anthropicAdapter),
   anthropic: () => import("./anthropic.js").then((m) => m.anthropicAdapter),
   openai: () => import("./openai-compatible.js").then((m) => m.openAICompatibleAdapter),
   ollama: () => import("./openai-compatible.js").then((m) => m.openAICompatibleAdapter),

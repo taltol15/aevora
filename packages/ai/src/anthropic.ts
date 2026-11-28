@@ -10,6 +10,7 @@ const FALLBACK_MODELS = new Set([
 
 export const anthropicAdapter: ProviderAdapter = {
   async run({ config, input, context, history = [], execute, onEvent, signal }: RunOptions) {
+    if (config.provider === "aevora" && !config.relay) throw new ProviderError("Sign in to Aevora ID to use Aevora AI.");
     if (!config.apiKey && !config.relay) throw new ProviderError("Add your Anthropic API key in Settings → AI.");
 
     // Either the request goes through the Aevora Cloud relay (the real key
@@ -17,9 +18,9 @@ export const anthropicAdapter: ProviderAdapter = {
     // session), or straight to Anthropic with the user's own key from this
     // device.
     const client = config.relay
-      ? new Anthropic({ apiKey: config.relay.token, baseURL: `${config.relay.baseUrl}/anthropic`, dangerouslyAllowBrowser: true })
+      ? new Anthropic({ apiKey: config.relay.token, baseURL: `${config.relay.baseUrl}/${config.provider === "aevora" ? "aevora" : "anthropic"}`, dangerouslyAllowBrowser: true })
       : new Anthropic({ apiKey: config.apiKey, dangerouslyAllowBrowser: true });
-    const model = config.model || "claude-opus-5-5";
+    const model = config.model || (config.provider === "aevora" ? "aevora-smart" : "claude-opus-5-5");
 
     const messages: Anthropic.Beta.BetaMessageParam[] = [
       ...history.map((t) => ({ role: t.role, content: t.text }) as Anthropic.Beta.BetaMessageParam),
@@ -94,9 +95,26 @@ function toProviderError(err: unknown): ProviderError {
   if (err instanceof Anthropic.AuthenticationError) return new ProviderError(`Anthropic rejected the API key. ${err.message}`.trim());
   if (err instanceof Anthropic.PermissionDeniedError) return new ProviderError("This key can't use the selected model.");
   if (err instanceof Anthropic.NotFoundError) return new ProviderError("Model not found — check the model name in Settings.");
-  if (err instanceof Anthropic.RateLimitError) return new ProviderError("Rate limited by Anthropic. Try again shortly.", true);
+  if (err instanceof Anthropic.RateLimitError) return new ProviderError(serverMessage(err) ?? "Rate limited. Try again shortly.", true);
   if (err instanceof Anthropic.APIConnectionError) return new ProviderError("Can't reach Anthropic — are you offline?", true);
   if (err instanceof Anthropic.APIUserAbortError) return new ProviderError("Cancelled.");
-  if (err instanceof Anthropic.APIError) return new ProviderError(`Anthropic error: ${err.message}`, (err.status ?? 0) >= 500);
+  if (err instanceof Anthropic.APIError) return new ProviderError(serverMessage(err) ?? `AI error: ${err.message}`, (err.status ?? 0) >= 500);
   return new ProviderError(err instanceof Error ? err.message : String(err));
+}
+
+/** The human-readable message the server put in its error body, if any. */
+export function serverMessage(err: { message: string; error?: unknown }): string | null {
+  const body = err.error as { error?: { message?: unknown }; message?: unknown } | undefined;
+  const direct = body?.error?.message ?? body?.message;
+  if (typeof direct === "string" && direct) return direct;
+  const m = /\{.*\}/s.exec(err.message);
+  if (m) {
+    try {
+      const parsed = JSON.parse(m[0]) as { error?: { message?: string }; message?: string };
+      return parsed.error?.message ?? parsed.message ?? null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }

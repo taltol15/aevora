@@ -83,6 +83,12 @@ export function buildContext(): SystemContext {
 /** The AI config to use right now: through the Aevora Cloud vault relay when enabled. */
 export function aiConfigForRequests(): ProviderConfig {
   const os = useOS.getState();
+  if (os.ai.provider === "aevora") {
+    // Aevora AI runs on Aevora Cloud; the session is the only credential.
+    return os.account
+      ? { ...os.ai, apiKey: undefined, relay: { baseUrl: `${location.origin}/api/ai`, token: os.account.token } }
+      : { ...os.ai, apiKey: undefined };
+  }
   const vaulted = os.ai.useVault && os.account && (os.ai.provider === "anthropic" || os.ai.provider === "openai");
   return vaulted
     ? { ...os.ai, apiKey: undefined, relay: { baseUrl: `${location.origin}/api/ai`, token: os.account!.token } }

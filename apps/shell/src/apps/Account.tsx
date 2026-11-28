@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  addPasskey, claimLinkCode, createAccount, createLinkCode, friendlyError, getMe, logout,
-  passkeysAvailable, removeDevice, signInWithPasskey, type Device,
+  addPasskey, aevoraAIStatus, claimLinkCode, createAccount, createInvite, createLinkCode, friendlyError, getMe, logout,
+  passkeysAvailable, removeDevice, signInWithPasskey, signUpRules, type Device,
 } from "../cloud/api";
 import { forgetSyncedCopy } from "../cloud/sync";
 import { useOS, type SyncStatus } from "../store";
@@ -29,9 +29,15 @@ function SignedOut() {
   const setAccount = useOS((s) => s.setAccount);
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
+  const [invite, setInvite] = useState("");
+  const [inviteRequired, setInviteRequired] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const canPasskey = passkeysAvailable();
+
+  useEffect(() => {
+    signUpRules().then((r) => setInviteRequired(r.inviteRequired)).catch(() => undefined);
+  }, []);
 
   const run = async (what: string, fn: () => Promise<{ token: string; user: { id: string; name: string } }>) => {
     setBusy(what);
@@ -40,6 +46,12 @@ function SignedOut() {
       const session = await fn();
       setAccount({ token: session.token, user: session.user });
       useOS.getState().notify(`Welcome, ${session.user.name}. Your space now syncs.`);
+      // Turn on Aevora AI for people still on the on-device engine, if this server offers it.
+      void aevoraAIStatus()
+        .then((st) => {
+          if (st.enabled && useOS.getState().ai.provider === "local") useOS.getState().setAI({ provider: "aevora", model: undefined });
+        })
+        .catch(() => undefined);
     } catch (err) {
       setError(friendlyError(err));
     } finally {
@@ -59,7 +71,7 @@ function SignedOut() {
           className="account-card"
           onSubmit={(e) => {
             e.preventDefault();
-            if (name.trim()) void run("create", () => createAccount(name.trim()));
+            if (name.trim()) void run("create", () => createAccount(name.trim(), inviteRequired ? invite.trim() : undefined));
           }}
         >
           <b>New here?</b>
@@ -67,7 +79,25 @@ function SignedOut() {
             <span className="ae-dim">Your name</span>
             <input id="account-name" dir="auto" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Tal" disabled={!canPasskey} />
           </label>
-          <button className="ae-btn primary" type="submit" disabled={!canPasskey || !name.trim() || !!busy}>
+          {inviteRequired && (
+            <label className="stack">
+              <span className="ae-dim">Invite code (this Aevora is invite-only)</span>
+              <input
+                id="invite-code"
+                className="code-input"
+                value={invite}
+                onChange={(e) => setInvite(e.target.value.toUpperCase())}
+                placeholder="XXXX-XXXX"
+                maxLength={9}
+                spellCheck={false}
+              />
+            </label>
+          )}
+          <button
+            className="ae-btn primary"
+            type="submit"
+            disabled={!canPasskey || !name.trim() || !!busy || (inviteRequired && invite.replace(/[^A-Z0-9]/gi, "").length < 8)}
+          >
             {busy === "create" ? "Waiting for passkey…" : "Create Aevora ID"}
           </button>
         </form>
@@ -126,10 +156,13 @@ function SignedIn() {
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [forget, setForget] = useState(false);
+  const [role, setRole] = useState<"owner" | "member" | undefined>(account.user.role);
+  const [invite, setInvite] = useState<{ code: string; expiresAt: string } | null>(null);
 
   const refresh = useCallback(async () => {
     try {
       const me = await getMe();
+      setRole(me.user.role);
       setDevices(me.devices);
       setPasskeys(me.passkeys);
     } catch (err) {
@@ -166,7 +199,7 @@ function SignedIn() {
       <div className="account-header">
         <div className="avatar" aria-hidden>{account.user.name.slice(0, 1).toUpperCase()}</div>
         <div>
-          <b dir="auto">{account.user.name}</b>
+          <b dir="auto">{account.user.name}</b> {role === "owner" && <span className="role-badge">Owner</span>}
           <div className={`sync-line sync-${status}`}>
             <span className="sync-dot" /> {SYNC_LABELS[status]}
           </div>
@@ -188,6 +221,21 @@ function SignedIn() {
             </button>
           )}
         </div>
+
+        {role === "owner" && (
+          <div className="account-card">
+            <b>Invite someone</b>
+            <span className="ae-dim">You own this Aevora. Sign-up is invite-only, and each code works once, for 7 days.</span>
+            {invite ? (
+              <>
+                <div className="link-code">{invite.code}</div>
+                <span className="ae-dim">Send it to them. They enter it under Settings → Account → New here?</span>
+              </>
+            ) : (
+              <button className="ae-btn primary" onClick={() => void act(async () => setInvite(await createInvite()))}>Create invite code</button>
+            )}
+          </div>
+        )}
 
         <div className="account-card">
           <b>Passkeys</b>

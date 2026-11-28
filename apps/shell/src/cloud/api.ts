@@ -4,6 +4,7 @@
  * there is no cross-origin setup and passkeys bind to the OS's own address.
  */
 import { startAuthentication, startRegistration, browserSupportsWebAuthn } from "@simplewebauthn/browser";
+import { useEffect, useState } from "react";
 import { useOS } from "../store";
 
 export const API_BASE = "/api";
@@ -11,6 +12,7 @@ export const API_BASE = "/api";
 export interface AccountUser {
   id: string;
   name: string;
+  role?: "owner" | "member";
 }
 
 export interface Device {
@@ -66,10 +68,10 @@ export const passkeysAvailable = () => typeof window !== "undefined" && window.i
 
 type Session = { token: string; user: AccountUser };
 
-export async function createAccount(name: string): Promise<Session> {
+export async function createAccount(name: string, invite?: string): Promise<Session> {
   const { flowId, options } = await post<{ flowId: string; options: Parameters<typeof startRegistration>[0]["optionsJSON"] }>(
     "/id/register/options",
-    { name },
+    { name, ...(invite ? { invite } : {}) },
   );
   const response = await startRegistration({ optionsJSON: options });
   return post<Session>("/id/register/verify", { flowId, response, device: deviceName() });
@@ -154,3 +156,39 @@ export const markInstalled = (id: string) => post(`/store/apps/${encodeURICompon
 export const publishApp = (pkg: unknown) => post<{ id: string; version: string }>("/store/apps", pkg);
 export const myApps = () => call<{ apps: StoreApp[] }>("/store/mine");
 export const unpublishApp = (id: string) => call(`/store/apps/${encodeURIComponent(id)}`, { method: "DELETE" });
+
+// ── Aevora AI ──────────────────────────────────────────────────────────
+export interface AevoraAIStatus {
+  enabled: boolean;
+  models: { fast: string; smart: string };
+  usage?: { todayUsd: number; dailyLimitUsd: number };
+  server?: {
+    monthUsd: number;
+    monthlyLimitUsd: number;
+    memberDailyLimitUsd: number;
+    people: { name: string; todayUsd: number; monthUsd: number; requests: number }[];
+  };
+}
+
+export const aevoraAIStatus = () => call<AevoraAIStatus>("/aevora-ai/status");
+
+/** Live status for settings screens; refreshes every 30 seconds while shown. */
+export function useAevoraAIStatus(): AevoraAIStatus | null {
+  const account = useOS((s) => s.account);
+  const [status, setStatus] = useState<AevoraAIStatus | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const load = () => aevoraAIStatus().then((s) => alive && setStatus(s)).catch(() => alive && setStatus(null));
+    void load();
+    const t = setInterval(load, 30_000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [account?.token]);
+  return status;
+}
+
+// ── Invites ────────────────────────────────────────────────────────────
+export const signUpRules = () => call<{ inviteRequired: boolean }>("/id/config");
+export const createInvite = () => post<{ code: string; expiresAt: string }>("/id/invites");

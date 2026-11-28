@@ -4,7 +4,7 @@
 
 Aevora has no start menu. You press <kbd>⌘/Ctrl K</kbd> (or tap **Ask Aevora**) and say what you want. The OS opens things, restyles itself, arranges your windows, or builds a live UI *surface* for you on the spot. It works in English, Hebrew, or any other language your AI provider speaks.
 
-> Status: **0.3 "Ecosystem"**. Milestones 1–3 are done: Core + OS shell; Aevora ID, Cloud and Sync; Aevora Store + app SDK. Aevora runs in any modern browser and installs as a PWA.
+> Status: **0.4 "Intelligence"**. Milestones 1–4 are done: Core + OS shell; Aevora ID, Cloud and Sync; Aevora Store + app SDK; Aevora AI. Aevora runs in any modern browser and installs as a PWA.
 
 | AI-generated surface | Aevora ID: link a device | Synced note on a phone |
 |---|---|---|
@@ -52,6 +52,23 @@ Open **Settings → Account**:
 - **Link a device**: a signed-in device shows a one-time code, and the new device enters it. This also works where passkeys can't, such as a phone opening `http://192.168.x.x:5173` on your home network.
 - Files, notes, theme, spaces and AI preferences then sync live across devices. Edits made offline merge when the device reconnects, including two devices editing the same note.
 - **Key vault**: under Settings → AI you can move your provider key into the vault. It is encrypted on your server and never sent back to a browser. All your devices can use it, because AI requests go through your cloud.
+
+### Aevora AI
+
+The owner of an Aevora Cloud adds one AI key to the server, and everyone signed in gets AI without a key of their own:
+
+- **Routing:** quick tasks (apps, translation) use a fast model, and the intent bar uses a stronger one. The server chooses the models, so they can change without updating anyone's device.
+- **Budgets:** a daily allowance per person and a monthly cap for the whole server, metered from real token usage. Everyone sees their own use, and the owner sees everyone's, under Settings → AI.
+- **Invite-only:** in production, only people with an invite from the owner can create an account (Settings → Account → Invite someone). The first account on a server is its owner.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | (none) | Turns Aevora AI on |
+| `AEVORA_AI_DAILY_USD` | `0.5` | Daily allowance per person, in dollars |
+| `AEVORA_AI_OWNER_DAILY_USD` | `5` | Daily allowance for the owner |
+| `AEVORA_AI_MONTHLY_USD` | `20` | Cap for the whole server per month |
+| `AEVORA_AI_FAST_MODEL` / `AEVORA_AI_SMART_MODEL` | `claude-haiku-5-5` / `claude-opus-5-5` | Models behind each tier |
+| `AEVORA_REGISTRATION` | `invite` in production | `open` lets anyone sign up |
 
 ### Aevora Store and apps
 

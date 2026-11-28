@@ -57,6 +57,13 @@ if (isMain) {
   }
   console.log(`◆ Aevora Cloud listening on :${cloud.port}  (db: ${cloud.db.driver}${config.databaseUrl ? "" : `, ${config.dataDir}`}${config.production ? ", production" : ""})`);
   console.log(`  open Aevora at: ${config.origins.join(", ")}`);
+  console.log(`  sign-up: ${config.registration === "invite" ? "invite-only (the first account becomes owner)" : "open"}`);
+  const ai = config.ai;
+  console.log(
+    ai.anthropicKey
+      ? `  Aevora AI: on (fast ${ai.fastModel}, smart ${ai.smartModel}; limits USD ${ai.memberDailyUsd}/person/day, ${ai.monthlyUsd}/month)`
+      : "  Aevora AI: off (set ANTHROPIC_API_KEY to turn it on)",
+  );
   const shutdown = async () => {
     await cloud.stop();
     process.exit(0);

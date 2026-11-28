@@ -44,7 +44,7 @@
 | **M1: Genesis** ✅ | Core, shell, intent bar, generative surfaces, natural-language theming, spaces, BYOK AI, offline engine, PWA |
 | **M2: Continuity** ✅ | Aevora ID (passkeys, device linking, sessions, encrypted key vault), Aevora Cloud (Hono + PostgreSQL, AI relay, Docker), Aevora Sync (Yjs CRDTs; files, theme, spaces and AI preferences sync live and offline-first) |
 | **M3: Ecosystem** ✅ | App SDK (manifest, permissions, `aevora` API, CLI), sandboxed app runtime, Aevora Store (publish, browse, signed packages), installed apps + app data sync |
-| **M4: Aevora AI** | Managed AI service (no key needed), model routing, usage tiers, on-device small models, natural-language automations ("when I connect to work Wi-Fi, open my Work space") |
+| **M4: Aevora AI** ✅ | Managed AI on Aevora Cloud (no key for users), tiered model routing, metered per-person and server budgets, invite-only sign-up with an owner role. Still to come: on-device small models and natural-language automations |
 | **M5: Aevora Kernel** | Capability-based Rust microkernel: QEMU first, then x86-64 PCs and Raspberry Pi. It hosts the same Core API, so the shell and apps run unchanged |
 
 ## Aevora ID, Cloud and Sync (M2)
@@ -84,9 +84,18 @@
 - **Sync:** installed apps live in the user's document (`apps`), and app data per key (`appdata`). An app installed on the laptop appears on the phone, and two devices changing different keys both keep their change.
 - **Known limit:** CSP can't block navigation, so an app could still put data into a URL it navigates to, at the moment it is stopped. Apps without the `files.read` permission have little to leak this way.
 
+## Aevora AI (M4)
+
+- **Endpoint:** `/api/ai/aevora/v1/messages`, the same shape as Anthropic's Messages API, so the existing adapter works unchanged. The Aevora session token takes the place of an API key.
+- **Tiers:** the client asks for `aevora-fast` (apps) or `aevora-smart` (intent bar), and the server maps each to a real model. The smart tier gets Anthropic's server-side refusal fallback.
+- **Request filter:** only plain Messages fields pass; output is capped at 16K tokens; streaming and server-side tools (which cost extra) are refused.
+- **Metering:** every response's `usage` is priced per model (including cache reads and writes) and added to `ai_usage(user, day)`. Budgets are checked before each request: one allowance per person per day, and one cap for the server per month.
+- **Who can spend:** in production, sign-up is invite-only. The first account is the owner, who creates single-use invite codes valid for 7 days.
+
 ## Security notes
 
 - Without the vault, BYOK keys live in browser storage on the user's device, and the Anthropic SDK runs with `dangerouslyAllowBrowser`. That is acceptable only because the key belongs to the person using it. The vault removes this.
 - The Aevora session token is in browser storage too. Moving it to an HttpOnly cookie is planned, which needs CSRF protection for the API.
 - Passkeys require a secure context: use HTTPS anywhere except localhost.
+- The service worker caches only the app shell and hashed assets. It never touches `/api/*`, and the API sends `Cache-Control: no-store`, so personal data isn't kept in caches.
 - All model output that changes state passes through the validators in `packages/core`. They are covered by tests in `packages/core/src/core.test.ts` and `packages/ai/src/ai.test.ts`.

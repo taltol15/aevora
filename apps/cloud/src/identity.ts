@@ -22,6 +22,7 @@ import { RateLimiter, clientIp } from "./ratelimit.js";
 
 interface Flow {
   kind: "register" | "add-passkey" | "login";
+  inviteHash?: string;
   challenge: string;
   origin: string;
   rpID: string;
@@ -36,6 +37,7 @@ interface LinkCode {
 }
 
 const FLOW_TTL = 5 * 60_000;
+const INVITE_TTL_DAYS = 7;
 const LINK_TTL = 5 * 60_000;
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no 0/O, 1/I
 
@@ -73,6 +75,9 @@ export function identityRoutes(db: Db, config: CloudConfig) {
     return flow && flow.kind === kind && flow.expires > Date.now() ? flow : null;
   };
 
+  const inviteRequired = async () =>
+    config.registration === "invite" && (await db.query("SELECT 1 FROM users LIMIT 1")).length > 0;
+
   const limited = (c: Context, bucket: string, max: number) =>
     !limiter.hit(`${bucket}:${clientIp(c, config.trustProxy)}`, max, 60_000);
 
@@ -84,6 +89,18 @@ export function identityRoutes(db: Db, config: CloudConfig) {
     const body = await c.req.json().catch(() => ({}));
     const name = typeof body.name === "string" ? body.name.trim().slice(0, 60) : "";
     if (!name) return c.json({ error: "Choose a name" }, 400);
+    let inviteHash: string | undefined;
+    if (await inviteRequired()) {
+      if (typeof body.invite !== "string" || !body.invite.trim()) {
+        return c.json({ error: "This Aevora is invite-only. Ask its owner for an invite code." }, 403);
+      }
+      inviteHash = hashToken(normalizeCode(body.invite));
+      const ok = await db.query(
+        "SELECT 1 FROM invites WHERE code_hash = $1 AND used_by IS NULL AND expires_at > now()",
+        [inviteHash],
+      );
+      if (!ok.length) return c.json({ error: "That invite code is wrong, used or expired." }, 403);
+    }
     const userId = randomUUID();
     const options = await generateRegistrationOptions({
       rpName: config.rpName,
@@ -94,7 +111,7 @@ export function identityRoutes(db: Db, config: CloudConfig) {
       attestationType: "none",
       authenticatorSelection: { residentKey: "required", userVerification: "preferred" },
     });
-    const flowId = startFlow({ kind: "register", challenge: options.challenge, ...o, userId, name });
+    const flowId = startFlow({ kind: "register", challenge: options.challenge, ...o, userId, name, inviteHash });
     return c.json({ flowId, options });
   });
 
@@ -111,13 +128,54 @@ export function identityRoutes(db: Db, config: CloudConfig) {
     }).catch(() => null);
     if (!verification?.verified) return c.json({ error: "The passkey couldn't be verified." }, 400);
     const cred = verification.registrationInfo.credential;
-    await db.query("INSERT INTO users (id, name) VALUES ($1, $2)", [flow.userId, flow.name]);
+    // The first account on a server becomes its owner.
+    const isFirst = !(await db.query("SELECT 1 FROM users LIMIT 1")).length;
+    if (!isFirst && (await inviteRequired()) && !flow.inviteHash) {
+      return c.json({ error: "This Aevora is invite-only." }, 403);
+    }
+    await db.query("INSERT INTO users (id, name, role) VALUES ($1, $2, $3)", [flow.userId, flow.name, isFirst ? "owner" : "member"]);
+    if (flow.inviteHash) {
+      const used = await db.query(
+        "UPDATE invites SET used_by = $2, used_at = now() WHERE code_hash = $1 AND used_by IS NULL AND expires_at > now() RETURNING code_hash",
+        [flow.inviteHash, flow.userId],
+      );
+      if (!used.length) {
+        await db.query("DELETE FROM users WHERE id = $1", [flow.userId]);
+        return c.json({ error: "That invite code was just used or expired." }, 403);
+      }
+    }
     await db.query(
       "INSERT INTO credentials (id, user_id, public_key, counter, transports, label) VALUES ($1, $2, $3, $4, $5, $6)",
       [cred.id, flow.userId, cred.publicKey, cred.counter, cred.transports ?? [], deviceName(body.device)],
     );
     const token = await createSession(db, flow.userId, deviceName(body.device));
-    return c.json({ token, user: { id: flow.userId, name: flow.name } });
+    return c.json({ token, user: { id: flow.userId, name: flow.name, role: isFirst ? "owner" : "member" } });
+  });
+
+  // ── Server sign-up rules (public) ──────────────────────────────────
+  app.get("/config", async (c) => c.json({ inviteRequired: await inviteRequired() }));
+
+  // ── Invites (owner only) ───────────────────────────────────────────
+  app.post("/invites", auth, async (c) => {
+    if (c.get("user").role !== "owner") return c.json({ error: "Only the owner can invite people." }, 403);
+    const raw = Array.from(randomBytes(8), (b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join("");
+    const code = `${raw.slice(0, 4)}-${raw.slice(4)}`;
+    const expires = new Date(Date.now() + INVITE_TTL_DAYS * 86400_000);
+    await db.query("INSERT INTO invites (code_hash, created_by, expires_at) VALUES ($1, $2, $3)", [
+      hashToken(normalizeCode(code)), c.get("user").userId, expires,
+    ]);
+    return c.json({ code, expiresAt: expires.toISOString() });
+  });
+
+  app.get("/invites", auth, async (c) => {
+    if (c.get("user").role !== "owner") return c.json({ error: "Only the owner can see invites." }, 403);
+    const rows = await db.query<{ created_at: Date; expires_at: Date; used_at: Date | null; name: string | null }>(
+      `SELECT i.created_at, i.expires_at, i.used_at, u.name FROM invites i LEFT JOIN users u ON u.id = i.used_by
+       ORDER BY i.created_at DESC LIMIT 50`,
+    );
+    return c.json({
+      invites: rows.map((r) => ({ createdAt: r.created_at, expiresAt: r.expires_at, usedAt: r.used_at, usedBy: r.name })),
+    });
   });
 
   // ── Sign in with a passkey ─────────────────────────────────────────
@@ -135,8 +193,8 @@ export function identityRoutes(db: Db, config: CloudConfig) {
     const flow = takeFlow(body.flowId, "login");
     if (!flow) return c.json({ error: "This sign-in expired. Try again." }, 400);
     const response = body.response as AuthenticationResponseJSON;
-    const rows = await db.query<{ id: string; user_id: string; public_key: Uint8Array; counter: string | number; transports: string[]; name: string }>(
-      "SELECT c.*, u.name FROM credentials c JOIN users u ON u.id = c.user_id WHERE c.id = $1",
+    const rows = await db.query<{ id: string; user_id: string; public_key: Uint8Array; counter: string | number; transports: string[]; name: string; role: string }>(
+      "SELECT c.*, u.name, u.role FROM credentials c JOIN users u ON u.id = c.user_id WHERE c.id = $1",
       [response?.id],
     );
     const row = rows[0];
@@ -155,7 +213,7 @@ export function identityRoutes(db: Db, config: CloudConfig) {
       row.id,
     ]);
     const token = await createSession(db, row.user_id, deviceName(body.device));
-    return c.json({ token, user: { id: row.user_id, name: row.name } });
+    return c.json({ token, user: { id: row.user_id, name: row.name, role: row.role } });
   });
 
   // ── Add another passkey to a signed-in account ─────────────────────
@@ -217,10 +275,10 @@ export function identityRoutes(db: Db, config: CloudConfig) {
     const link = linkCodes.get(key);
     linkCodes.delete(key); // single use, even on failure paths below
     if (!link || link.expires < Date.now()) return c.json({ error: "That code is wrong or expired." }, 400);
-    const users = await db.query<{ name: string }>("SELECT name FROM users WHERE id = $1", [link.userId]);
+    const users = await db.query<{ name: string; role: string }>("SELECT name, role FROM users WHERE id = $1", [link.userId]);
     if (!users[0]) return c.json({ error: "That account no longer exists." }, 400);
     const token = await createSession(db, link.userId, deviceName(body.device));
-    return c.json({ token, user: { id: link.userId, name: users[0].name } });
+    return c.json({ token, user: { id: link.userId, name: users[0].name, role: users[0].role } });
   });
 
   // ── Account, devices, sign-out ─────────────────────────────────────
@@ -235,7 +293,7 @@ export function identityRoutes(db: Db, config: CloudConfig) {
       [user.userId],
     );
     return c.json({
-      user: { id: user.userId, name: user.name },
+      user: { id: user.userId, name: user.name, role: user.role },
       devices: devices.map((d) => ({
         id: d.id, device: d.device, createdAt: d.created_at, lastSeen: d.last_seen, current: d.id === user.sessionId,
       })),

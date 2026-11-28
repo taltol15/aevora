@@ -37,7 +37,7 @@ export function WelcomeApp() {
           </div>
         ))}
       </div>
-      <p className="ae-dim welcome-foot">Aevora OS 0.3 “Ecosystem” · runs in any modern browser, on any device.</p>
+      <p className="ae-dim welcome-foot">Aevora OS 0.4 “Intelligence” · runs in any modern browser, on any device.</p>
     </div>
   );
 }

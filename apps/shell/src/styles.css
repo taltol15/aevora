@@ -604,6 +604,16 @@ select option { background: #1b1d2a; color: #eee; }
 }
 .vault-actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
 
+/* Aevora AI usage */
+.usage { display: flex; flex-direction: column; gap: 5px; font-size: 13px; }
+.usage-label { display: flex; justify-content: space-between; gap: 8px; }
+.usage-track { height: 8px; border-radius: 99px; background: var(--ae-surface-soft); overflow: hidden; }
+.usage-track div { height: 100%; border-radius: 99px; background: var(--ae-accent); transition: width 0.5s ease; }
+.usage-track.is-high div { background: #febc2e; }
+.usage-people { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.usage-people div { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--ae-border); }
+.role-badge { font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 99px; background: rgba(var(--ae-accent-rgb), 0.2); color: var(--ae-accent); vertical-align: middle; }
+
 /* Launcher: all apps */
 .ae-launcher {
   position: fixed; inset: 0; z-index: 9400;

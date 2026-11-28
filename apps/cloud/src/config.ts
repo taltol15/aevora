@@ -27,9 +27,32 @@ export interface CloudConfig {
   production: boolean;
   /** Where people open Aevora, for logs (first allowed origin). */
   publicUrl: string;
+  /** Who can create an account: anyone, or only people with an invite from the owner. */
+  registration: "open" | "invite";
+  ai: AevoraAIConfig;
+}
+
+export interface AevoraAIConfig {
+  /** The server's own Anthropic key. Managed Aevora AI is off without it. */
+  anthropicKey?: string;
+  /** Model for quick work (apps, short answers). */
+  fastModel: string;
+  /** Model for the intent bar and anything that needs reasoning. */
+  smartModel: string;
+  /** Spend caps, in US dollars. */
+  memberDailyUsd: number;
+  ownerDailyUsd: number;
+  monthlyUsd: number;
 }
 
 export class ConfigError extends Error {}
+
+const money = (v: string | undefined, fallback: number) => {
+  if (v === undefined || v === "") return fallback;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0) throw new ConfigError(`Spend limits must be dollar amounts like 0.5 (got "${v}")`);
+  return n;
+};
 
 /** Railway sets these on every deployment. */
 const onRailway = (env: NodeJS.ProcessEnv) =>
@@ -110,6 +133,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
     },
     // Railway terminates HTTPS at its edge and forwards the client address.
     trustProxy: env.AEVORA_TRUST_PROXY === "1" || (railway && env.AEVORA_TRUST_PROXY !== "0"),
+    registration:
+      env.AEVORA_REGISTRATION === "open" || env.AEVORA_REGISTRATION === "invite"
+        ? env.AEVORA_REGISTRATION
+        : production ? "invite" : "open",
+    ai: {
+      anthropicKey: env.ANTHROPIC_API_KEY || undefined,
+      fastModel: env.AEVORA_AI_FAST_MODEL || "claude-haiku-5-5",
+      smartModel: env.AEVORA_AI_SMART_MODEL || "claude-opus-5-5",
+      memberDailyUsd: money(env.AEVORA_AI_DAILY_USD, 0.5),
+      ownerDailyUsd: money(env.AEVORA_AI_OWNER_DAILY_USD, 5),
+      monthlyUsd: money(env.AEVORA_AI_MONTHLY_USD, 20),
+    },
     storeKey: env.AEVORA_STORE_KEY || undefined,
     seedDir: env.AEVORA_SEED_DIR === "none" ? undefined
       : env.AEVORA_SEED_DIR ? resolve(env.AEVORA_SEED_DIR)

@@ -4,6 +4,7 @@
  *  - PGlite, Postgres compiled to WASM, for development and tests
  * Both speak the same SQL, so the code never branches on the driver.
  */
+import { mkdirSync } from "node:fs";
 import type { CloudConfig } from "./config.js";
 
 export interface Db {
@@ -52,6 +53,28 @@ const MIGRATIONS: string[] = [
      updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
      PRIMARY KEY (user_id, provider)
    )`,
+  // Roles: the first account on a server is its owner.
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'member'`,
+  `UPDATE users SET role = 'owner'
+   WHERE id = (SELECT id FROM users ORDER BY created_at, id LIMIT 1)
+     AND NOT EXISTS (SELECT 1 FROM users WHERE role = 'owner')`,
+  `CREATE TABLE IF NOT EXISTS invites (
+     code_hash   TEXT PRIMARY KEY,
+     created_by  TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+     expires_at  TIMESTAMPTZ NOT NULL,
+     used_by     TEXT REFERENCES users(id) ON DELETE SET NULL,
+     used_at     TIMESTAMPTZ
+   )`,
+  `CREATE TABLE IF NOT EXISTS ai_usage (
+     user_id        TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+     day            DATE NOT NULL,
+     requests       INTEGER NOT NULL DEFAULT 0,
+     input_tokens   BIGINT NOT NULL DEFAULT 0,
+     output_tokens  BIGINT NOT NULL DEFAULT 0,
+     cost_micros    BIGINT NOT NULL DEFAULT 0,
+     PRIMARY KEY (user_id, day)
+   )`,
   `CREATE TABLE IF NOT EXISTS server_secrets (
      name        TEXT PRIMARY KEY,
      iv          BYTEA NOT NULL,
@@ -75,6 +98,7 @@ export async function openDb(config: Pick<CloudConfig, "databaseUrl" | "dataDir"
     };
   } else {
     const { PGlite } = await import("@electric-sql/pglite");
+    if (!config.dataDir.startsWith("memory://")) mkdirSync(config.dataDir, { recursive: true });
     const lite = config.dataDir.startsWith("memory://")
       ? new PGlite()
       : new PGlite(`${config.dataDir.replace(/\/+$/, "")}/pg`);

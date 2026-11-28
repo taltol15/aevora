@@ -49,7 +49,7 @@ export interface Space {
 
 export interface Account {
   token: string;
-  user: { id: string; name: string };
+  user: { id: string; name: string; role?: "owner" | "member" };
 }
 
 export type SyncStatus = "signed-out" | "connecting" | "syncing" | "synced" | "offline" | "error";

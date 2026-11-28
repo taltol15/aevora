@@ -5,10 +5,10 @@ import type { SystemAction, SystemContext } from "@aevora/core";
  * call the system AI service, which routes to whichever provider is set.
  *
  * - local:     on-device intent engine, no network (always available)
- * - aevora:    Aevora AI cloud, no key needed (planned — Aevora Cloud)
+ * - aevora:    Aevora AI, included with an Aevora ID (runs on Aevora Cloud)
  * - anthropic / openai / ollama: bring your own key / server
  */
-export type ProviderId = "local" | "anthropic" | "openai" | "ollama";
+export type ProviderId = "local" | "aevora" | "anthropic" | "openai" | "ollama";
 
 export type Effort = "low" | "medium" | "high";
 
@@ -43,6 +43,13 @@ export const PROVIDERS: ProviderInfo[] = [
     name: "On-device (offline)",
     needsKey: false,
     note: "Built-in intent engine. Works offline, understands common commands in English and Hebrew.",
+  },
+  {
+    id: "aevora",
+    name: "Aevora AI",
+    needsKey: false,
+    defaultModel: "aevora-smart",
+    note: "Included with your Aevora ID. No key needed: your Aevora Cloud provides it, with a daily allowance.",
   },
   {
     id: "anthropic",

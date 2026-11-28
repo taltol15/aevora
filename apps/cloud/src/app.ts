@@ -8,6 +8,7 @@ import type { Db } from "./db.js";
 import { identityRoutes } from "./identity.js";
 import { relayRoutes, vaultRoutes } from "./vault.js";
 import { storeRoutes, type StoreKeys, type StoreService } from "./store.js";
+import { aevoraAIRoutes } from "./aevora-ai.js";
 
 export function createApp(db: Db, config: CloudConfig, store: { service: StoreService; keys: StoreKeys }) {
   const app = new Hono();
@@ -23,12 +24,21 @@ export function createApp(db: Db, config: CloudConfig, store: { service: StoreSe
     }),
   );
 
+  // API answers are personal and live: never let a browser or proxy cache them.
+  app.use("/api/*", async (c, next) => {
+    await next();
+    c.header("Cache-Control", "no-store");
+  });
+
   app.get("/api/health", async (c) => {
     await db.query("SELECT 1");
-    return c.json({ ok: true, service: "aevora-cloud", version: "0.3.0", db: db.driver });
+    return c.json({ ok: true, service: "aevora-cloud", version: "0.4.0", db: db.driver });
   });
   app.route("/api/id", identityRoutes(db, config));
   app.route("/api/vault", vaultRoutes(db, config));
+  const aevoraAI = aevoraAIRoutes(db, config);
+  app.route("/api/aevora-ai", aevoraAI.status);
+  app.route("/api/ai/aevora", aevoraAI.relay);
   app.route("/api/ai", relayRoutes(db, config));
   app.route("/api/store", storeRoutes(db, config, store.service, store.keys));
   app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));

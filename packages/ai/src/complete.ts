@@ -19,15 +19,18 @@ export async function completeText({ config, prompt, system, signal }: CompleteO
   const info = providerInfo(config.provider);
   if (info.needsKey && !config.apiKey && !config.relay) throw new ProviderError(`Add your ${info.name} API key in Settings → AI.`);
 
-  if (config.provider === "anthropic") {
+  if (config.provider === "aevora" && !config.relay) throw new ProviderError("Sign in to Aevora ID to use Aevora AI.");
+  if (config.provider === "anthropic" || config.provider === "aevora") {
     const { default: Anthropic } = await import("@anthropic-ai/sdk");
+    const { serverMessage } = await import("./anthropic.js");
     const client = config.relay
-      ? new Anthropic({ apiKey: config.relay.token, baseURL: `${config.relay.baseUrl}/anthropic`, dangerouslyAllowBrowser: true })
+      ? new Anthropic({ apiKey: config.relay.token, baseURL: `${config.relay.baseUrl}/${config.provider === "aevora" ? "aevora" : "anthropic"}`, dangerouslyAllowBrowser: true })
       : new Anthropic({ apiKey: config.apiKey, dangerouslyAllowBrowser: true });
     try {
       const res = await client.messages.create(
         {
-          model: config.model || "claude-opus-5-5",
+          // Apps get the fast tier on Aevora AI.
+          model: config.provider === "aevora" ? "aevora-fast" : config.model || "claude-opus-5-5",
           max_tokens: 16000,
           ...(system ? { system } : {}),
           messages: [{ role: "user", content: prompt }],
@@ -39,7 +42,7 @@ export async function completeText({ config, prompt, system, signal }: CompleteO
       return res.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("").trim();
     } catch (err) {
       if (err instanceof ProviderError) throw err;
-      if (err instanceof Anthropic.APIError) throw new ProviderError(`AI error: ${err.message}`);
+      if (err instanceof Anthropic.APIError) throw new ProviderError(serverMessage(err) ?? `AI error: ${err.message}`);
       throw new ProviderError(err instanceof Error ? err.message : String(err));
     }
   }

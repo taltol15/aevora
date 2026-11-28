@@ -106,6 +106,12 @@ afterAll(async () => {
 });
 
 describe("health", () => {
+  it("never lets API answers be cached", async () => {
+    const res = await api("/api/health");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect((await api("/api/id/me")).headers.get("cache-control")).toBe("no-store");
+  });
+
   it("reports which database it runs on", async () => {
     const r = await (await api("/api/health")).json() as any;
     expect(r).toMatchObject({ ok: true, db: process.env.AEVORA_TEST_DATABASE_URL ? "postgres" : "pglite" });
