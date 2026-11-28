@@ -21,10 +21,14 @@ pnpm dev          # OS on http://localhost:5173 + Aevora Cloud on :8787
 
 `pnpm dev` starts both parts. The cloud uses an embedded Postgres (stored in `apps/cloud/data`), so you don't have to install anything else. Other scripts: `pnpm test`, `pnpm typecheck`, `pnpm build`.
 
+### Put Aevora online (Railway)
+
+The fastest way to run Aevora on HTTPS, for all your devices, is to deploy it to Railway. It takes about 10 minutes, step by step: **[docs/DEPLOY.md](docs/DEPLOY.md)**.
+
 ### Run your own Aevora Cloud (Docker)
 
 ```bash
-export AEVORA_VAULT_KEY=$(openssl rand -base64 32)   # keep this safe: it encrypts the key vault
+export AEVORA_VAULT_KEY=$(openssl rand -base64 32)   # keep this safe and never change it
 docker compose up --build                             # then open http://localhost:8787
 ```
 
@@ -34,10 +38,10 @@ This runs PostgreSQL and the Aevora server, which serves both the OS and the API
 |---|---|
 | `DATABASE_URL` | PostgreSQL connection string. If it isn't set, the embedded Postgres in `AEVORA_DATA_DIR` is used |
 | `AEVORA_ORIGINS` | Comma-separated addresses people open Aevora at. Passkeys and the API only accept these |
-| `AEVORA_VAULT_KEY` | 32 random bytes, base64. Encrypts stored AI keys. Required in production |
+| `AEVORA_VAULT_KEY` | 32+ random characters (or base64 of 32 bytes). Encrypts stored AI keys and the Store key. Required in production; never change it |
 | `AEVORA_SHELL_DIR` | Built OS to serve at `/` (the Docker image sets this) |
 | `AEVORA_TRUST_PROXY` | Set to `1` behind a reverse proxy, so rate limits see real client addresses |
-| `AEVORA_STORE_KEY` | Ed25519 private key (PKCS#8, base64) that signs Store packages. If it isn't set, one is generated in `AEVORA_DATA_DIR`. Keep it stable: devices pin it |
+| `AEVORA_STORE_KEY` | Ed25519 private key (PKCS#8, base64) that signs Store packages. If it isn't set, one is created and stored encrypted in the database. Devices pin it |
 | `AEVORA_SEED_DIR` | Folder of apps to publish on startup (default: `examples/apps`; `none` to skip) |
 
 ### Aevora ID and Sync

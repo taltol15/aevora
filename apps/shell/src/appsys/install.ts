@@ -32,6 +32,13 @@ export async function prepareStoreInstall(id: string): Promise<PendingInstall> {
   if (!valid.ok) throw new Error(`The Store sent an invalid package: ${valid.errors.join("; ")}`);
   const digest = await packageDigest(valid.pkg);
   if (digest !== r.digest || !(await verifyPackageSignature(valid.pkg, r.signature, key))) {
+    const current = await storeKey().then((k) => k.publicKey).catch(() => null);
+    if (current && current !== key) {
+      throw new Error(
+        "The Aevora Store's signing key changed since this device first trusted it, so nothing was installed. " +
+          "If whoever runs your Aevora Cloud changed it on purpose, trust the new key in Settings → About.",
+      );
+    }
     throw new Error("This package's signature doesn't match the Aevora Store. It was not installed.");
   }
   return { pkg: valid.pkg, digest, signature: r.signature, source: "store" };

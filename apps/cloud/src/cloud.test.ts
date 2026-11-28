@@ -92,7 +92,8 @@ beforeAll(async () => {
     port: 0,
     dataDir,
     origins: [ORIGIN],
-    vaultKey: randomBytes(32),
+    // Fixed so repeated runs against the same PostgreSQL can decrypt server secrets.
+    vaultKey: Buffer.alloc(32, 7),
   });
   cloud = await startCloud(config);
   base = `http://localhost:${cloud.port}`;
@@ -238,9 +239,13 @@ describe("Aevora Sync", () => {
     await new Promise((r) => setTimeout(r, 200));
 
     // Restart the whole server on the same data directory.
+    const keyBefore = (await (await api("/api/store/key")).json() as any).publicKey;
     await cloud.stop();
     cloud = await startCloud({ ...config, port: 0 });
     base = `http://localhost:${cloud.port}`;
+
+    // The Store signing key lives in the database, so devices' pinned key stays valid.
+    expect((await (await api("/api/store/key")).json() as any).publicKey).toBe(keyBefore);
 
     const tablet = connect(tal.token);
     await tablet.ready;

@@ -295,6 +295,8 @@ function SpacesSettings() {
 }
 
 function About() {
+  const trusted = useOS((s) => s.trustedStoreKey);
+  const setTrusted = useOS((s) => s.setTrustedStoreKey);
   return (
     <div className="settings-section">
       <h2>Aevora OS 0.3 “Ecosystem”</h2>
@@ -306,6 +308,15 @@ function About() {
         <li><b>Store + SDK</b> — sandboxed apps, permissions you control, signed packages, publishing</li>
         <li><b>Next</b> — managed Aevora AI and the Rust kernel</li>
       </ul>
+      <div className="settings-subhead">Aevora Store trust</div>
+      <p className="ae-dim">
+        {trusted
+          ? `This device trusts Store packages signed by key …${trusted.slice(-8)}. If the Store's key was changed on purpose, trust the new one.`
+          : "This device will trust the Store's signing key the first time it installs an app."}
+      </p>
+      {trusted && (
+        <button className="ae-btn" onClick={() => setTrusted(null)}>Trust the Store's current key</button>
+      )}
       <button
         className="ae-btn danger"
         onClick={() => {

@@ -52,6 +52,12 @@ const MIGRATIONS: string[] = [
      updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
      PRIMARY KEY (user_id, provider)
    )`,
+  `CREATE TABLE IF NOT EXISTS server_secrets (
+     name        TEXT PRIMARY KEY,
+     iv          BYTEA NOT NULL,
+     ciphertext  BYTEA NOT NULL,
+     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+   )`,
 ];
 
 export async function openDb(config: Pick<CloudConfig, "databaseUrl" | "dataDir">): Promise<Db> {

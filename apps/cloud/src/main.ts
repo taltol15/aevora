@@ -1,16 +1,17 @@
 import { createAdaptorServer } from "@hono/node-server";
 import type { Server } from "node:http";
 import { createApp } from "./app.js";
-import { loadConfig, type CloudConfig } from "./config.js";
+import { ConfigError, loadConfig, type CloudConfig } from "./config.js";
 import { openDb } from "./db.js";
 import { SyncHub } from "./sync-hub.js";
 import { StoreService, loadStoreKeys } from "./store.js";
 
 export async function startCloud(config: CloudConfig) {
   const db = await openDb(config);
-  const keys = loadStoreKeys(config.dataDir, config.storeKey);
+  const keys = await loadStoreKeys(db, config);
   const service = new StoreService(db, keys);
   await service.migrate();
+  await service.ensureSignatures();
   if (config.seedDir) await service.seed(config.seedDir);
   const app = createApp(db, config, { service, keys });
   const hub = new SyncHub(db);
@@ -37,10 +38,25 @@ export async function startCloud(config: CloudConfig) {
 
 const isMain = import.meta.url === `file://${process.argv[1]}`;
 if (isMain) {
-  const config = loadConfig();
-  const cloud = await startCloud(config);
-  console.log(`◆ Aevora Cloud on http://localhost:${cloud.port}  (db: ${cloud.db.driver}${config.databaseUrl ? "" : `, ${config.dataDir}`})`);
-  console.log(`  allowed origins: ${config.origins.join(", ")}`);
+  let config;
+  try {
+    config = loadConfig();
+  } catch (err) {
+    if (err instanceof ConfigError) {
+      console.error(`✗ Aevora Cloud can't start: ${err.message}`);
+      process.exit(1);
+    }
+    throw err;
+  }
+  let cloud: Awaited<ReturnType<typeof startCloud>>;
+  try {
+    cloud = await startCloud(config);
+  } catch (err) {
+    console.error(`✗ Aevora Cloud can't start: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  }
+  console.log(`◆ Aevora Cloud listening on :${cloud.port}  (db: ${cloud.db.driver}${config.databaseUrl ? "" : `, ${config.dataDir}`}${config.production ? ", production" : ""})`);
+  console.log(`  open Aevora at: ${config.origins.join(", ")}`);
   const shutdown = async () => {
     await cloud.stop();
     process.exit(0);

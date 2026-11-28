@@ -102,7 +102,7 @@ interface OSState {
   installApp: (app: InstalledApp) => void;
   uninstallApp: (id: string) => void;
   setAppData: (appId: string, key: string, value: unknown) => void;
-  setTrustedStoreKey: (key: string) => void;
+  setTrustedStoreKey: (key: string | null) => void;
 }
 
 const uid = () => Math.random().toString(36).slice(2, 10);

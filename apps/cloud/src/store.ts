@@ -4,8 +4,8 @@
  * key, so the OS can check a package wasn't changed after publishing,
  * wherever it was copied or synced to.
  */
-import { createPrivateKey, createPublicKey, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify, type KeyObject } from "node:crypto";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { Hono } from "hono";
 import {
@@ -13,7 +13,8 @@ import {
 } from "@aevora/sdk";
 import { packDirectory } from "@aevora/sdk/pack";
 import type { CloudConfig } from "./config.js";
-import type { Db } from "./db.js";
+import { bytes, type Db } from "./db.js";
+import { decryptSecret, encryptSecret } from "./vault.js";
 import { requireUser, type AppEnv } from "./sessions.js";
 import { RateLimiter, clientIp } from "./ratelimit.js";
 
@@ -48,23 +49,52 @@ export interface StoreKeys {
   publicKeyRaw: string;
 }
 
-/** Load the Store signing key from AEVORA_STORE_KEY, or create one next to the data. */
-export function loadStoreKeys(dataDir: string, fromEnv?: string): StoreKeys {
-  let privateKey: KeyObject;
-  const file = join(dataDir, "store.key");
-  if (fromEnv) {
-    privateKey = createPrivateKey({ key: Buffer.from(fromEnv, "base64"), format: "der", type: "pkcs8" });
-  } else if (!dataDir.startsWith("memory://") && existsSync(file)) {
-    privateKey = createPrivateKey({ key: Buffer.from(readFileSync(file, "utf8").trim(), "base64"), format: "der", type: "pkcs8" });
-  } else {
-    privateKey = generateKeyPairSync("ed25519").privateKey;
-    if (!dataDir.startsWith("memory://")) {
-      mkdirSync(dataDir, { recursive: true });
-      writeFileSync(file, privateKey.export({ format: "der", type: "pkcs8" }).toString("base64"), { mode: 0o600 });
-    }
-  }
+const STORE_KEY_SECRET = "store-signing-key";
+
+function keysFrom(privateKey: KeyObject): StoreKeys {
   const spki = createPublicKey(privateKey).export({ format: "der", type: "spki" });
   return { privateKey, publicKeyRaw: spki.subarray(spki.length - 32).toString("base64") };
+}
+
+const fromPkcs8 = (b64: string) => createPrivateKey({ key: Buffer.from(b64.trim(), "base64"), format: "der", type: "pkcs8" });
+
+/**
+ * The Store signing key must never change: every device pins it. Order:
+ *  1. AEVORA_STORE_KEY, if set;
+ *  2. the key stored in the database (encrypted with the vault key), so it
+ *     survives redeploys on hosts with throwaway disks such as Railway;
+ *  3. otherwise a new key, saved to the database. A key from an older
+ *     store.key file is moved into the database first.
+ */
+export async function loadStoreKeys(db: Db, config: Pick<CloudConfig, "storeKey" | "dataDir" | "vaultKey">): Promise<StoreKeys> {
+  if (config.storeKey) return keysFrom(fromPkcs8(config.storeKey));
+  const aad = `aevora-server:${STORE_KEY_SECRET}`;
+  const read = async () => {
+    const row = (await db.query<{ iv: Uint8Array; ciphertext: Uint8Array }>(
+      "SELECT iv, ciphertext FROM server_secrets WHERE name = $1",
+      [STORE_KEY_SECRET],
+    ))[0];
+    return row ? decryptSecret(config.vaultKey, bytes(row.iv), bytes(row.ciphertext), aad) : null;
+  };
+  let stored: string | null;
+  try {
+    stored = await read();
+  } catch {
+    throw new Error("Can't decrypt the Store signing key. AEVORA_VAULT_KEY must be the same key this database was set up with.");
+  }
+  if (stored) return keysFrom(fromPkcs8(stored));
+
+  const legacy = join(config.dataDir, "store.key");
+  const pkcs8 =
+    !config.dataDir.startsWith("memory://") && existsSync(legacy)
+      ? readFileSync(legacy, "utf8").trim()
+      : generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const { iv, ciphertext } = encryptSecret(config.vaultKey, pkcs8, aad);
+  // Two instances starting at once: the first insert wins, everyone reads it back.
+  await db.query("INSERT INTO server_secrets (name, iv, ciphertext) VALUES ($1, $2, $3) ON CONFLICT (name) DO NOTHING", [
+    STORE_KEY_SECRET, iv, ciphertext,
+  ]);
+  return keysFrom(fromPkcs8((await read())!));
 }
 
 interface VersionRow {
@@ -109,6 +139,30 @@ export class StoreService {
 
   async migrate() {
     for (const m of STORE_MIGRATIONS) await this.db.query(m);
+  }
+
+  /**
+   * Make sure every stored version is signed by the current key. Versions
+   * signed by a previous key (e.g. after a key was lost) are re-signed, so the
+   * Store keeps working; devices that pinned the old key are told to re-trust.
+   */
+  async ensureSignatures(): Promise<number> {
+    const publicKey = createPublicKey(this.keys.privateKey);
+    const rows = await this.db.query<VersionRow>("SELECT * FROM store_versions");
+    let resigned = 0;
+    for (const row of rows) {
+      const pkg: AppPackage = { format: "aevora-app@1", manifest: JSON.parse(row.manifest) as AppManifest, html: row.html };
+      const digest = await packageDigest(pkg);
+      const ok = digest === row.digest && verify(null, Buffer.from(digest), publicKey, Buffer.from(row.signature, "base64"));
+      if (ok) continue;
+      const signature = sign(null, Buffer.from(digest), this.keys.privateKey).toString("base64");
+      await this.db.query("UPDATE store_versions SET digest = $3, signature = $4 WHERE app_id = $1 AND version = $2", [
+        row.app_id, row.version, digest, signature,
+      ]);
+      resigned++;
+    }
+    if (resigned) console.warn(`[aevora] re-signed ${resigned} Store package version(s) with the current Store key`);
+    return resigned;
   }
 
   /** Publish a version. `ownerId` null means an official Aevora app (seeded). */
