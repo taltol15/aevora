@@ -55,6 +55,14 @@ export function sdkRuntime(nonce: string): string {
     call("app.info").then(function (info) { applyTheme(info.theme); readyResolve(info); });
   });
 
+  // The system shortcut (Ctrl/Cmd+K: the intent bar) must work while an app has focus.
+  window.addEventListener("keydown", function (e) {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "k" || e.key === "K")) {
+      e.preventDefault();
+      send({ shortcut: "intent" });
+    }
+  }, true);
+
   var aevora = {
     version: "1",
     ready: readyPromise,

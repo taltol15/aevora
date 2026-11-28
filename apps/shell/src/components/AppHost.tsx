@@ -76,7 +76,11 @@ export function AppHost({ app, windowId }: { app: InstalledApp; windowId: string
       const channel = new MessageChannel();
       port = channel.port1;
       port.onmessage = async (ev: MessageEvent) => {
-        const msg = ev.data as { id?: number; method?: unknown; params?: unknown };
+        const msg = ev.data as { id?: number; method?: unknown; params?: unknown; shortcut?: unknown };
+        if (msg?.shortcut === "intent") {
+          useOS.getState().setIntentOpen(true);
+          return;
+        }
         if (typeof msg?.id !== "number" || typeof msg.method !== "string") return;
         try {
           const result = await handle(msg.method, msg.params);

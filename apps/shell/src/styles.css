@@ -218,6 +218,8 @@ kbd, .ae-kbd {
 .ae-dock-dot { position: absolute; bottom: 3px; width: 4px; height: 4px; border-radius: 50%; background: var(--ae-accent); }
 .ae-dock-sep { width: 1px; height: 32px; background: var(--ae-border); margin: 0 2px; }
 .ae-dock-ask {
+  flex: none;
+  white-space: nowrap;
   height: 48px;
   display: flex; align-items: center; gap: 8px;
   padding: 0 16px;

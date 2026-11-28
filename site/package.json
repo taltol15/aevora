@@ -1,0 +1,14 @@
+{
+  "name": "@aevora/site",
+  "version": "0.5.0",
+  "private": true,
+  "type": "module",
+  "description": "The Aevora website: product, guide, docs and knowledge base",
+  "scripts": {
+    "build": "node build.mjs",
+    "preview": "node build.mjs && cd dist && python3 -m http.server 4321"
+  },
+  "dependencies": {
+    "marked": "18.2.0"
+  }
+}
