@@ -13,8 +13,8 @@ export async function startCloud(config: CloudConfig) {
   await service.migrate();
   await service.ensureSignatures();
   if (config.seedDir) await service.seed(config.seedDir);
-  const app = createApp(db, config, { service, keys });
   const hub = new SyncHub(db);
+  const app = createApp(db, config, { service, keys }, hub);
   const server = createAdaptorServer({ fetch: app.fetch }) as Server;
   server.on("upgrade", (req, socket, head) => {
     const path = (req.url ?? "").split("?")[0];

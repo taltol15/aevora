@@ -9,8 +9,10 @@ import { identityRoutes } from "./identity.js";
 import { relayRoutes, vaultRoutes } from "./vault.js";
 import { storeRoutes, type StoreKeys, type StoreService } from "./store.js";
 import { aevoraAIRoutes } from "./aevora-ai.js";
+import { filesRoutes } from "./files.js";
+import type { SyncHub } from "./sync-hub.js";
 
-export function createApp(db: Db, config: CloudConfig, store: { service: StoreService; keys: StoreKeys }) {
+export function createApp(db: Db, config: CloudConfig, store: { service: StoreService; keys: StoreKeys }, hub: SyncHub) {
   const app = new Hono();
 
   app.use("*", secureHeaders({ crossOriginResourcePolicy: false, contentSecurityPolicy: undefined }));
@@ -41,6 +43,7 @@ export function createApp(db: Db, config: CloudConfig, store: { service: StoreSe
   app.route("/api/ai/aevora", aevoraAI.relay);
   app.route("/api/ai", relayRoutes(db, config));
   app.route("/api/store", storeRoutes(db, config, store.service, store.keys));
+  app.route("/api/files", filesRoutes(db, hub));
   app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
 
   // Serve the built OS shell from the same origin (production).

@@ -11,6 +11,7 @@ extern crate alloc;
 
 mod arch;
 mod cap;
+mod cloud;
 mod console;
 mod elf;
 mod gfx;
@@ -170,6 +171,7 @@ fn start_system() -> ! {
             disk: s.insert(Capability { object: Object::Channel(services::DISK.clone()), rights: client }),
             files: s.insert(Capability { object: Object::Channel(services::FILES.clone()), rights: client }),
             net: s.insert(Capability { object: Object::Channel(services::NET.clone()), rights: client }),
+            cloud: s.insert(Capability { object: Object::Channel(services::CLOUD.clone()), rights: client }),
         }
     };
 
@@ -180,6 +182,7 @@ fn start_system() -> ! {
     executor.add(services::files_task());
     executor.add(services::files_ro_task());
     executor.add(services::net_task());
+    executor.add(services::cloud_task());
     executor.add(Task::new("windows", Arc::new(Mutex::new(CapSpace::new())), wm::run()));
     executor.add(Task::new("statusbar", Arc::new(Mutex::new(CapSpace::new())), status_bar()));
     executor.add(Task::new("shell", shell_caps.clone(), shell::run(shell_caps, handles)));

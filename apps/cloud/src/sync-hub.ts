@@ -27,6 +27,8 @@ interface Room {
   clients: Set<Client>;
   persistTimer: NodeJS.Timeout | null;
   ready: Promise<void>;
+  /** REST calls in progress (they keep the room open like a client). */
+  users?: number;
 }
 
 export class SyncHub {
@@ -79,6 +81,32 @@ export class SyncHub {
     return room;
   }
 
+  /**
+   * Read or change a user's document outside a WebSocket (the REST files API).
+   * Changes reach the user's connected devices at once and are saved.
+   */
+  async withDoc<T>(userId: string, fn: (doc: Y.Doc) => T): Promise<T> {
+    const room = this.room(userId);
+    room.users = (room.users ?? 0) + 1;
+    try {
+      await room.ready;
+      let result!: T;
+      room.doc.transact(() => {
+        result = fn(room.doc);
+      }, "rest");
+      return result;
+    } finally {
+      room.users -= 1;
+      if (room.clients.size === 0 && room.users === 0 && !this.closed) {
+        await this.persist(room);
+        if (room.clients.size === 0 && room.users === 0) {
+          room.doc.destroy();
+          this.rooms.delete(room.userId);
+        }
+      }
+    }
+  }
+
   private async join(ws: WebSocket, userId: string, sessionId: string, token: string) {
     const room = this.room(userId);
     const client: Client = { ws, sessionId, token };
@@ -114,7 +142,7 @@ export class SyncHub {
     room.clients.delete(client);
     if (room.clients.size === 0 && !this.closed) {
       void this.persist(room).then(() => {
-        if (room.clients.size === 0) {
+        if (room.clients.size === 0 && !room.users) {
           room.doc.destroy();
           this.rooms.delete(room.userId);
         }

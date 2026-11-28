@@ -341,3 +341,57 @@ describe("Aevora Store", () => {
     expect(after).toBe(before + 1);
   });
 });
+
+describe("files over HTTP (for the kernel)", () => {
+  it("needs a session", async () => {
+    expect((await api("/api/files")).status).toBe(401);
+  });
+
+  it("writes, lists, reads and deletes, live on synced devices", async () => {
+    const u = await makeUser("Files");
+    const device = connect(u.token);
+    await device.ready;
+
+    const put = await api("/api/files/content?path=/Kernel/note.txt", { method: "PUT", token: u.token, body: "from the kernel", headers: { "content-type": "text/plain" } });
+    expect(put.status).toBe(200);
+    // The connected device sees it without asking.
+    await until(() => readFiles(device.doc)["/Kernel/note.txt"]?.content === "from the kernel");
+
+    const list = (await (await api("/api/files", { token: u.token })).json()) as { files: { path: string; size: number; modified: number }[] };
+    expect(list.files).toEqual([expect.objectContaining({ path: "/Kernel/note.txt", size: 15 })]);
+    expect(list.files[0]!.modified).toBeGreaterThan(Date.now() - 60_000);
+
+    // Edits from the device come back over HTTP.
+    device.doc.transact(() => applyFilesDiff(device.doc, readFiles(device.doc), writeFile(readFiles(device.doc), "/Kernel/note.txt", "edited on the laptop")));
+    let text = "";
+    for (let i = 0; i < 50 && text !== "edited on the laptop"; i++) {
+      text = await (await api("/api/files/content?path=/Kernel/note.txt", { token: u.token })).text();
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(text).toBe("edited on the laptop");
+
+    expect((await api("/api/files/content?path=/Kernel/note.txt", { method: "DELETE", token: u.token })).status).toBe(200);
+    await until(() => !("/Kernel/note.txt" in readFiles(device.doc)));
+    expect((await api("/api/files/content?path=/Kernel/note.txt", { token: u.token })).status).toBe(404);
+    device.ws.close();
+  });
+
+  it("keeps users apart and refuses bad paths", async () => {
+    const a = await makeUser("A");
+    const b = await makeUser("B");
+    await api("/api/files/content?path=/secret.txt", { method: "PUT", token: a.token, body: "a's" });
+    expect((await api("/api/files/content?path=/secret.txt", { token: b.token })).status).toBe(404);
+    for (const bad of ["", "/", "/../etc/passwd", "/a/../../b"]) {
+      expect((await api(`/api/files/content?path=${encodeURIComponent(bad)}`, { token: a.token })).status).toBe(400);
+    }
+  });
+
+  it("works without any device connected, and saves", async () => {
+    const u = await makeUser("Offline");
+    await api("/api/files/content?path=/solo.txt", { method: "PUT", token: u.token, body: "kept" });
+    const text = await (await api("/api/files/content?path=/solo.txt", { token: u.token })).text();
+    expect(text).toBe("kept");
+    const saved = await cloud.db.query<{ n: number }>("SELECT count(*)::int AS n FROM docs WHERE user_id = $1", [u.id]);
+    expect(saved[0]!.n).toBe(1);
+  });
+});

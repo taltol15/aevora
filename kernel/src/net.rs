@@ -52,6 +52,8 @@ pub enum Error {
     NotFound,
     Device(virtio::Error),
     Tls(TlsFailure),
+    /// The server's answer wasn't valid HTTP.
+    BadResponse,
 }
 
 /// Why a TLS connection failed.
@@ -80,6 +82,7 @@ impl fmt::Display for Error {
             Error::BadAddress => write!(f, "not an address"),
             Error::NotFound => write!(f, "name not found"),
             Error::Device(e) => write!(f, "network card: {e}"),
+            Error::BadResponse => write!(f, "the server's answer wasn't valid HTTP"),
             Error::Tls(t) => write!(f, "TLS: {}", match t {
                 TlsFailure::UnknownIssuer => "the certificate isn't from an authority we trust",
                 TlsFailure::NameMismatch => "the certificate is for a different name",
@@ -875,8 +878,13 @@ pub(crate) async fn tcp_close() {
     let _ = with(|i| i.tcp = None);
 }
 
-/// Fetch `http://` or `https://host[:port]/path` with HTTP/1.0. Returns the whole response.
+/// Fetch `http://` or `https://host[:port]/path`. Returns the whole raw response.
 pub async fn http_get(url: &str) -> Result<Vec<u8>, Error> {
+    http_raw("GET", url, &[], &[]).await
+}
+
+/// One HTTP/1.1 exchange (`Connection: close`). Returns the raw response bytes.
+async fn http_raw(method: &str, url: &str, headers: &[(&str, &str)], body: &[u8]) -> Result<Vec<u8>, Error> {
     let (secure, rest) = match url.strip_prefix("https://") {
         Some(r) => (true, r),
         None => (false, url.strip_prefix("http://").unwrap_or(url)),
@@ -892,21 +900,105 @@ pub async fn http_get(url: &str) -> Result<Vec<u8>, Error> {
     if host.is_empty() || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
         return Err(Error::BadAddress);
     }
+    // Header values come from our own code, but never let one start a new header.
+    if headers.iter().any(|(k, v)| k.contains(['\r', '\n', ':']) || v.contains(['\r', '\n'])) || path.contains(['\r', '\n', ' ']) {
+        return Err(Error::BadAddress);
+    }
     let ip = resolve(host).await?;
     tcp_connect(ip, port).await?;
-    let request = alloc::format!(
-        "GET {path} HTTP/1.0\r\nHost: {host}\r\nUser-Agent: AevoraKernel/{}\r\nConnection: close\r\n\r\n",
+    let mut request = alloc::format!(
+        "{method} {path} HTTP/1.1\r\nHost: {hostport}\r\nUser-Agent: AevoraKernel/{}\r\nConnection: close\r\nAccept-Encoding: identity\r\n",
         env!("CARGO_PKG_VERSION")
     );
+    for (k, v) in headers {
+        request += &alloc::format!("{k}: {v}\r\n");
+    }
+    if !body.is_empty() || method == "POST" || method == "PUT" {
+        request += &alloc::format!("Content-Length: {}\r\n", body.len());
+    }
+    request += "\r\n";
+    let mut bytes = request.into_bytes();
+    bytes.extend_from_slice(body);
     let result = async {
         if secure {
-            crate::tls::exchange(host, request.as_bytes()).await
+            crate::tls::exchange(host, &bytes).await
         } else {
-            tcp_send(request.as_bytes()).await?;
+            tcp_send(&bytes).await?;
             tcp_read_to_end(10_000).await
         }
     }
     .await;
     tcp_close().await;
     result
+}
+
+pub struct Response {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Response {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    }
+
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+}
+
+/// Split a raw HTTP/1.x response into status, headers and body (chunked
+/// bodies are put back together).
+pub fn parse_response(raw: &[u8]) -> Option<Response> {
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = core::str::from_utf8(&raw[..split]).ok()?;
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next()?;
+    if !status_line.starts_with("HTTP/1.") {
+        return None;
+    }
+    let status = status_line.split(' ').nth(1)?.parse().ok()?;
+    let headers: Vec<(String, String)> =
+        lines.filter_map(|l| l.split_once(':')).map(|(k, v)| (k.trim().into(), v.trim().into())).collect();
+    let mut body = raw[split + 4..].to_vec();
+    let chunked = headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("transfer-encoding") && v.to_ascii_lowercase().contains("chunked"));
+    if chunked {
+        let mut out = Vec::new();
+        let mut p = 0;
+        loop {
+            let line_end = p + body.get(p..)?.windows(2).position(|w| w == b"\r\n")?;
+            let size_text = core::str::from_utf8(&body[p..line_end]).ok()?;
+            let size = usize::from_str_radix(size_text.split(';').next()?.trim(), 16).ok()?;
+            p = line_end + 2;
+            if size == 0 {
+                break;
+            }
+            out.extend_from_slice(body.get(p..p.checked_add(size)?)?);
+            p += size + 2;
+        }
+        body = out;
+    } else if let Some(len) = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.parse::<usize>().ok()) {
+        body.truncate(len);
+    }
+    Some(Response { status, headers, body })
+}
+
+/// An HTTP request with headers and a body; the parsed response.
+pub async fn http_request(method: &str, url: &str, headers: &[(&str, &str)], body: &[u8]) -> Result<Response, Error> {
+    let raw = http_raw(method, url, headers, body).await?;
+    parse_response(&raw).ok_or(Error::BadResponse)
+}
+
+/// Percent-encode a query value.
+pub fn url_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            out.push(b as char);
+        } else {
+            out += &alloc::format!("%{b:02X}");
+        }
+    }
+    out
 }

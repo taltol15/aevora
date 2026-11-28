@@ -23,6 +23,10 @@ pub static FILES_RO: Lazy<Arc<Channel>> = Lazy::new(|| Channel::new("files (read
 /// `fetch <url>`. Replies start with a status byte (0 ok, 1 error).
 pub static NET: Lazy<Arc<Channel>> = Lazy::new(|| Channel::new("net", 16));
 
+/// The cloud service: `link <code> [server]`, `unlink`, `status`, `ls`,
+/// `get <path> [name]`, `put <name> [path]`, `sync`. Only the shell holds it.
+pub static CLOUD: Lazy<Arc<Channel>> = Lazy::new(|| Channel::new("cloud", 8));
+
 /// The disk driver's request channel. Requests: `info`, `read <sector>`, `write <sector> <text>`.
 pub static DISK: Lazy<Arc<Channel>> = Lazy::new(|| Channel::new("disk", 32));
 
@@ -69,6 +73,12 @@ fn file_request(req: &[u8], writable: bool) -> alloc::vec::Vec<u8> {
     };
     let head = core::str::from_utf8(head).unwrap_or("");
     let (cmd, name) = head.split_once(' ').unwrap_or((head, ""));
+    // The kernel's private files ('.' names) are not reachable through the service at all.
+    if crate::fs::is_private(name) {
+        let mut out = alloc::vec![1u8];
+        out.extend_from_slice(b"no such file");
+        return out;
+    }
     let result: Result<alloc::vec::Vec<u8>, alloc::string::String> = match cmd {
         "list" => fs::list().map_err(|e| format!("{e}")).map(|files| {
             let mut out = alloc::string::String::new();
@@ -91,6 +101,11 @@ fn file_request(req: &[u8], writable: bool) -> alloc::vec::Vec<u8> {
     let mut out = alloc::vec![status];
     out.extend_from_slice(&payload);
     out
+}
+
+/// A request to the read-only file service, answered directly (for tests).
+pub fn files_ro_request(req: &[u8]) -> alloc::vec::Vec<u8> {
+    file_request(req, false)
 }
 
 /// The file service with full access (for the shell).
@@ -141,6 +156,85 @@ async fn net_request(req: alloc::vec::Vec<u8>) -> alloc::vec::Vec<u8> {
     let mut out = alloc::vec![status];
     out.extend_from_slice(&payload);
     out
+}
+
+async fn cloud_request(req: alloc::vec::Vec<u8>) -> alloc::vec::Vec<u8> {
+    use crate::cloud;
+    let text = alloc::string::String::from_utf8_lossy(&req).into_owned();
+    let mut parts = text.split_whitespace();
+    let cmd = parts.next().unwrap_or("");
+    let (a, b) = (parts.next(), parts.next());
+    let result: Result<alloc::string::String, cloud::Error> = match cmd {
+        "link" => match a {
+            Some(code) => cloud::link(code, b).await.map(|name| {
+                let server = cloud::linked_server().unwrap_or_default();
+                let warning = if server.starts_with("http://") { "\nwarning: this server doesn't use https, so the session travels unencrypted" } else { "" };
+                format!("linked to {name}'s Aevora ID on {server}{warning}")
+            }),
+            None => Ok("usage: cloud link <code> [server]".into()),
+        },
+        "unlink" => cloud::unlink().await.map(|_| "signed out; this machine is no longer linked".into()),
+        "status" => cloud::status().await,
+        "ls" => cloud::list().await.map(|files| {
+            let mut s = alloc::string::String::new();
+            for f in files {
+                s += &format!("{}\t{}\n", f.path, f.size);
+            }
+            s
+        }),
+        "get" => match a {
+            Some(path) => {
+                let name = b.map(alloc::string::String::from).unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path).into());
+                cloud::get(path, &name).await.map(|n| format!("saved {path} as {name} ({n} bytes)"))
+            }
+            None => Ok("usage: cloud get <path> [name]".into()),
+        },
+        "put" => match a {
+            Some(name) => {
+                let path = b.map(alloc::string::String::from).unwrap_or_else(|| format!("{}/{name}", cloud::FOLDER));
+                cloud::put(name, &path).await.map(|n| format!("uploaded {name} to {path} ({n} bytes)"))
+            }
+            None => Ok("usage: cloud put <name> [path]".into()),
+        },
+        "sync" => cloud::sync().await.map(|r| {
+            let mut s = format!("{} up, {} down, {} already the same", r.uploaded.len(), r.downloaded.len(), r.same);
+            for n in &r.uploaded {
+                s += &format!("\n  ↑ {n}");
+            }
+            for n in &r.downloaded {
+                s += &format!("\n  ↓ {n}");
+            }
+            for n in &r.skipped {
+                s += &format!("\n  skipped {n} (not text, or not a valid disk name)");
+            }
+            s
+        }),
+        _ => Ok("cloud link <code> [server] · status · ls · get <path> [name] · put <name> [path] · sync · unlink".into()),
+    };
+    let (status, payload) = match result {
+        Ok(p) => (0u8, p),
+        Err(e) => (1u8, format!("{e}")),
+    };
+    let mut out = alloc::vec![status];
+    out.extend_from_slice(payload.as_bytes());
+    out
+}
+
+/// The cloud service.
+pub fn cloud_task() -> Task {
+    let caps = Arc::new(Mutex::new(CapSpace::new()));
+    let requests = caps.lock().insert(Capability { object: Object::Channel(CLOUD.clone()), rights: Rights::READ });
+    let space = caps.clone();
+    Task::new("cloud", caps, async move {
+        loop {
+            let (data, handles) = task::until_ok(|| space.lock().recv(requests)).await;
+            let Some(&reply) = handles.first() else { continue };
+            let answer = cloud_request(data).await;
+            let mut s = space.lock();
+            let _ = s.send(reply, &answer, &[]);
+            let _ = s.close(reply);
+        }
+    })
 }
 
 /// The network service: wraps the network stack.

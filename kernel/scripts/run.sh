@@ -22,11 +22,13 @@ fi
 # Fresh certificates for the TLS test servers (10.0.2.101–103).
 TLS=$(scripts/make-test-certs.sh target/tls)
 HTTPS="python3 scripts/test-https.py"
+# A stand-in for Aevora Cloud at 10.0.2.104, with one file already "on the web".
+printf '{"files": {"/Kernel/from-the-web.txt": {"content": "Written in Aevora OS.\\n", "modified": 1000}}}' > target/mock-cloud.json
 COMMON=(-m 256M -serial stdio -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04
   -device virtio-rng-pci -drive "file=$DISK,if=virtio,format=raw"
   # User-mode networking (DHCP, DNS, NAT). 10.0.2.100:80 answers with a test page.
   # 10.0.2.101–103 are HTTPS test servers: good, wrong name, self-signed.
-  -netdev "user,id=n0,guestfwd=tcp:10.0.2.100:80-cmd:sh scripts/test-http.sh,guestfwd=tcp:10.0.2.101:443-cmd:$HTTPS $TLS/server.pem $TLS/server.key,guestfwd=tcp:10.0.2.102:443-cmd:$HTTPS $TLS/server.pem $TLS/server.key,guestfwd=tcp:10.0.2.103:443-cmd:$HTTPS $TLS/self.pem $TLS/self.key"
+  -netdev "user,id=n0,guestfwd=tcp:10.0.2.100:80-cmd:sh scripts/test-http.sh,guestfwd=tcp:10.0.2.101:443-cmd:$HTTPS $TLS/server.pem $TLS/server.key,guestfwd=tcp:10.0.2.102:443-cmd:$HTTPS $TLS/server.pem $TLS/server.key,guestfwd=tcp:10.0.2.103:443-cmd:$HTTPS $TLS/self.pem $TLS/self.key,guestfwd=tcp:10.0.2.104:80-cmd:python3 scripts/test-cloud.py target/mock-cloud.json"
   -device virtio-net-pci,netdev=n0)
 if [ "${AEVORA_UEFI:-0}" = "1" ]; then
   OVMF=""

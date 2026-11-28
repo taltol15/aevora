@@ -23,6 +23,7 @@ rustls-rustcrypto = { version = "0.0.2-alpha", default-features = false, feature
 webpki-roots = "1"
 # Randomness for TLS comes from the kernel (virtio-rng / RDRAND).
 getrandom = { version = "0.2", features = ["custom"] }
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
 # Portable code only: the kernel doesn't use SSE registers.
 sha2 = { version = "0.10", default-features = false, features = ["force-soft"] }
 

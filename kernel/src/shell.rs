@@ -29,6 +29,7 @@ const HELP: &[(&str, &str)] = &[
     ("cat <file>", "show a file"),
     ("write <file> <text>", "create or replace a file"),
     ("rm <file>", "delete a file"),
+    ("cloud …", "Aevora Cloud: link <code>, status, ls, get, put, sync, unlink"),
     ("disk [read|write <s> <text>]", "the raw disk: info, or one sector"),
     ("net", "network card and address"),
     ("ping <host>", "send 4 echo requests"),
@@ -54,6 +55,7 @@ pub struct Services {
     pub disk: Handle,
     pub files: Handle,
     pub net: Handle,
+    pub cloud: Handle,
 }
 
 pub async fn run(caps: Arc<Mutex<CapSpace>>, svc: Services) {
@@ -270,6 +272,28 @@ async fn execute(cmd: &str, caps: &Arc<Mutex<CapSpace>>, svc: Services) {
                     }
                 }
                 _ => kcolor!(color::DIM, "  done\n"),
+            }
+        }
+        "cloud" => {
+            let request = if args.is_empty() { String::from("help") } else { args.join(" ") };
+            if args.first() == Some(&"link") || args.first() == Some(&"sync") {
+                kcolor!(color::DIM, "  talking to Aevora Cloud…\n");
+            }
+            let Some(reply) = ask(caps, svc.cloud, request.as_bytes()).await else { return };
+            let (status, body) = reply.split_first().unwrap_or((&1, &[]));
+            let text = String::from_utf8_lossy(body);
+            if *status != 0 {
+                kcolor!(color::BAD, "  {text}\n");
+                return;
+            }
+            for line in text.lines() {
+                if let Some((path, size)) = line.split_once('\t') {
+                    kprintln!("  {path:<40} {size:>7} bytes");
+                } else if line.starts_with("warning") {
+                    kcolor!(color::WARN, "  {line}\n");
+                } else {
+                    kcolor!(color::GOOD, "  {line}\n");
+                }
             }
         }
         "net" | "ping" | "host" | "fetch" => {

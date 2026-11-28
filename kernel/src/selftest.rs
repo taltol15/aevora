@@ -387,6 +387,54 @@ fn tls() -> TestResult {
     Ok(())
 }
 
+fn http_parsing() -> TestResult {
+    use crate::net::parse_response;
+    let r = parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nX-A: b\r\n\r\nhello, and more").ok_or("plain")?;
+    check!(r.status == 200 && r.body == b"hello" && r.header("x-a") == Some("b"), "Content-Length and headers");
+    let c = parse_response(b"HTTP/1.1 404 Not Found\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n6;x=y\r\npedia \r\n0\r\n\r\n").ok_or("chunked")?;
+    check!(c.status == 404 && c.body == b"Wikipedia ", "chunked body: {:?}", String::from_utf8_lossy(&c.body));
+    check!(parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nff\r\nshort").is_none(), "a cut-off chunk is rejected");
+    check!(parse_response(b"SSH-2.0 hello\r\n\r\n").is_none(), "not HTTP");
+    Ok(())
+}
+
+fn cloud() -> TestResult {
+    use crate::{cloud, fs};
+    let run = |f: core::pin::Pin<alloc::boxed::Box<dyn core::future::Future<Output = Result<String, cloud::Error>> + Send>>| {
+        crate::task::block_on(f, 2000).ok_or_else(|| String::from("timed out"))?.map_err(|e| format!("{e}"))
+    };
+    check!(matches!(crate::task::block_on(cloud::status(), 300), Some(Err(cloud::Error::NotLinked))), "not linked at first");
+    let wrong = crate::task::block_on(cloud::link("NOPE-NOPE", Some("http://10.0.2.104")), 600).ok_or("timed out")?;
+    check!(matches!(wrong, Err(cloud::Error::Server(400, _))), "a wrong code is refused");
+    let name = run(alloc::boxed::Box::pin(cloud::link("TEST-CODE", Some("http://10.0.2.104"))))?;
+    check!(name == "Tal", "linked to the account: {name}");
+    // The session is on the disk, but programs can't see it.
+    check!(fs::read(".cloud").is_ok_and(|s| s.starts_with(b"http://10.0.2.104\n")), "session saved");
+    check!(!fs::list().map_err(|e| format!("{e}"))?.iter().any(|f| f.name == ".cloud"), "and hidden from listings");
+    let via_service = crate::services::files_ro_request(b"read .cloud");
+    check!(via_service.first() == Some(&1), "the file service won't hand it out");
+
+    let status = run(alloc::boxed::Box::pin(cloud::status()))?;
+    check!(status.contains("Tal") && status.contains("2 devices"), "status: {status}");
+
+    fs::write("from-kernel.txt", b"made on the kernel\n").map_err(|e| format!("{e}"))?;
+    let report = crate::task::block_on(cloud::sync(), 3000).ok_or("sync timed out")?.map_err(|e| format!("sync: {e}"))?;
+    check!(report.uploaded.iter().any(|n| n == "from-kernel.txt"), "the kernel's file went up");
+    check!(report.downloaded.iter().any(|n| n == "from-the-web.txt"), "the web's file came down");
+    check!(fs::read("from-the-web.txt").map_err(|e| format!("{e}"))? == b"Written in Aevora OS.\n", "with its content");
+    let listing = crate::task::block_on(cloud::list(), 600).ok_or("ls timed out")?.map_err(|e| format!("{e}"))?;
+    check!(listing.iter().any(|f| f.path == "/Kernel/from-kernel.txt" && f.size == 19), "the cloud lists it (chunked answer)");
+    let again = crate::task::block_on(cloud::sync(), 3000).ok_or("sync timed out")?.map_err(|e| format!("{e}"))?;
+    check!(again.uploaded.is_empty() && again.downloaded.is_empty(), "a second sync has nothing to do");
+
+    run(alloc::boxed::Box::pin(async { cloud::unlink().await.map(|_| String::new()) }))?;
+    check!(fs::read(".cloud").is_err(), "unlink forgets the session");
+    for f in ["from-kernel.txt", "from-the-web.txt", "welcome.txt"] {
+        let _ = fs::delete(f);
+    }
+    Ok(())
+}
+
 fn mouse_packets() -> TestResult {
     use crate::mouse::{Decoder, Packet};
     let mut d = Decoder::default();
@@ -474,6 +522,8 @@ const TESTS: &[(&str, fn() -> TestResult)] = &[
     ("network: DHCP, ping, TCP + HTTP", network),
     ("DNS answer parsing", dns_parsing),
     ("TLS: https, wrong name, untrusted issuer", tls),
+    ("HTTP responses", http_parsing),
+    ("Aevora Cloud: link, sync, unlink", cloud),
     ("mouse packets", mouse_packets),
     ("windows: draw, click, move, close", windows),
 ];

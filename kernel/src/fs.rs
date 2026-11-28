@@ -113,6 +113,12 @@ impl Entry {
     }
 }
 
+/// Names starting with '.' are the kernel's own (e.g. the cloud session):
+/// the file service never lists, reads or changes them.
+pub fn is_private(name: &str) -> bool {
+    name.starts_with('.')
+}
+
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_NAME
@@ -321,8 +327,13 @@ pub struct FileInfo {
 
 pub fn list() -> Result<Vec<FileInfo>, Error> {
     with(|fs| {
-        let mut v: Vec<FileInfo> =
-            fs.dir.iter().flatten().map(|e| FileInfo { name: e.name.clone(), size: e.size, modified: e.modified }).collect();
+        let mut v: Vec<FileInfo> = fs
+            .dir
+            .iter()
+            .flatten()
+            .filter(|e| !is_private(&e.name))
+            .map(|e| FileInfo { name: e.name.clone(), size: e.size, modified: e.modified })
+            .collect();
         v.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(v)
     })
