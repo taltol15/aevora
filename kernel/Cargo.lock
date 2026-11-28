@@ -39,7 +39,7 @@ dependencies = [
 
 [[package]]
 name = "aevora-kernel"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "font8x8",
  "getrandom",

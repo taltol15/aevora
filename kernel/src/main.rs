@@ -13,10 +13,12 @@ mod arch;
 mod cap;
 mod console;
 mod elf;
+mod gfx;
 mod fs;
 mod input;
 mod keyboard;
 mod memory;
+mod mouse;
 mod net;
 mod paging;
 mod pci;
@@ -30,6 +32,7 @@ mod shell;
 mod task;
 mod tls;
 mod virtio;
+mod wm;
 
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -92,7 +95,7 @@ extern "C" fn kmain() -> ! {
 
     if let Some(fb) = FRAMEBUFFER.get_response().and_then(|r| r.framebuffers().next()) {
         if fb.bpp() == 32 {
-            console::init(console::Framebuffer {
+            wm::init(wm::Framebuffer {
                 ptr: fb.addr(),
                 width: fb.width() as usize,
                 height: fb.height() as usize,
@@ -132,6 +135,9 @@ extern "C" fn kmain() -> ! {
             Some(Err(e)) => kcolor!(color::DIM, "net: {e}\n"),
             None => kcolor!(color::DIM, "net: DHCP timed out\n"),
         }
+    }
+    if arch::has_mouse() {
+        kcolor!(color::DIM, "input: PS/2 keyboard and mouse · windows: click Clock or Sketch in the top bar\n");
     }
     let programs = sched::programs();
     if !programs.is_empty() {
@@ -174,6 +180,7 @@ fn start_system() -> ! {
     executor.add(services::files_task());
     executor.add(services::files_ro_task());
     executor.add(services::net_task());
+    executor.add(Task::new("windows", Arc::new(Mutex::new(CapSpace::new())), wm::run()));
     executor.add(Task::new("statusbar", Arc::new(Mutex::new(CapSpace::new())), status_bar()));
     executor.add(Task::new("shell", shell_caps.clone(), shell::run(shell_caps, handles)));
     executor.run()
@@ -185,7 +192,7 @@ async fn status_bar() {
         let secs = arch::uptime_ms() / 1000;
         let m = memory::stats();
         let text = alloc::format!("{} KiB heap · up {:02}:{:02}:{:02}", m.heap_used / 1024, secs / 3600, secs / 60 % 60, secs % 60);
-        console::with(|c| c.status(&text));
+        wm::set_status(&text);
         task::sleep_ms(1000).await;
     }
 }
@@ -196,14 +203,14 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     // Never block here: the panic may have happened while a lock was held.
     unsafe {
         serial::SERIAL.force_unlock();
-        console::CONSOLE.force_unlock();
+        wm::force_unlock();
     }
     serial_println!("\nKERNEL PANIC: {info}");
-    if let Some(c) = console::CONSOLE.lock().as_mut() {
+    console::with(|c| {
         use core::fmt::Write;
         c.set_color(color::BAD);
         let _ = write!(c, "\n\nKERNEL PANIC: {info}\n");
-    }
+    });
     if SELFTEST_MODE.load(Ordering::Relaxed) {
         qemu::exit(qemu::ExitCode::Failed)
     }

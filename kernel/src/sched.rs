@@ -51,6 +51,7 @@ const SYS_CHANNEL: u64 = 7;
 const SYS_DUP: u64 = 8;
 const SYS_CLOSE: u64 = 9;
 const SYS_UPTIME: u64 = 10;
+const SYS_TRY_RECV: u64 = 11;
 
 // Error results (negative).
 const E_INVALID_HANDLE: i64 = -1;
@@ -59,6 +60,7 @@ const E_BAD_ADDRESS: i64 = -3;
 const E_FULL: i64 = -4;
 const E_NO_SUCH_CALL: i64 = -5;
 const E_WRONG_TYPE: i64 = -6;
+const E_EMPTY: i64 = -7;
 
 fn error_code(e: CapError) -> i64 {
     match e {
@@ -171,7 +173,8 @@ pub fn programs() -> Vec<(String, usize)> {
 }
 
 /// The handles a normal program starts with: 1 = console (write),
-/// 2 = the clock service, 3 = the entropy service, 4 = the files, read-only
+/// 2 = the clock service, 3 = the entropy service, 4 = the files, read-only,
+/// 5 = the window service
 /// (write, transfer, duplicate on each service channel).
 pub fn standard_caps() -> CapSpace {
     let mut caps = CapSpace::new();
@@ -186,6 +189,10 @@ pub fn standard_caps() -> CapSpace {
     });
     caps.insert(Capability {
         object: Object::Channel(services::FILES_RO.clone()),
+        rights: Rights::WRITE | Rights::TRANSFER | Rights::DUPLICATE,
+    });
+    caps.insert(Capability {
+        object: Object::Channel(crate::wm::WINDOWS.clone()),
         rights: Rights::WRITE | Rights::TRANSFER | Rights::DUPLICATE,
     });
     caps
@@ -426,7 +433,7 @@ fn handle(p: &mut Process, frame: &mut TrapFrame) -> After {
             let transfer: &[u32] = if d == 0 { &[] } else { &[d as u32] };
             ret(p.caps.send(a as u32, &bytes, transfer).map(|_| 0))
         }
-        SYS_RECV => {
+        SYS_RECV | SYS_TRY_RECV => {
             let channel = match p.caps.readable_channel(a as u32) {
                 Ok(ch) => ch,
                 Err(e) => return ret(Err(e)),
@@ -435,6 +442,9 @@ fn handle(p: &mut Process, frame: &mut TrapFrame) -> After {
                 return After::Return(E_BAD_ADDRESS);
             }
             if channel.pending() == 0 {
+                if frame.rax == SYS_TRY_RECV {
+                    return After::Return(E_EMPTY);
+                }
                 // Block, then run `int 0x80` again when a message is there.
                 frame.rip -= 2;
                 p.state = State::Waiting(channel);

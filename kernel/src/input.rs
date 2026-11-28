@@ -11,6 +11,10 @@ fn poll() -> Option<Key> {
     let decoder = guard.get_or_insert_with(Decoder::new);
     while let Some(code) = arch::SCANCODES.pop() {
         if let Some(key) = decoder.feed(code) {
+            // Keys typed while a program's window has focus go to that program.
+            if crate::wm::deliver_key(key) {
+                continue;
+            }
             return Some(key);
         }
     }

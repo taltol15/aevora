@@ -33,7 +33,7 @@ const HELP: &[(&str, &str)] = &[
     ("net", "network card and address"),
     ("ping <host>", "send 4 echo requests"),
     ("host <name>", "look up a name with DNS"),
-    ("fetch <url>", "download a web page over TCP (http://…)"),
+    ("fetch <url>", "download a web page (http:// or https://)"),
     ("selftest", "run the kernel self-tests"),
     ("echo <text>", "print text"),
     ("clear", "clear the screen"),
@@ -156,7 +156,8 @@ async fn execute(cmd: &str, caps: &Arc<Mutex<CapSpace>>, svc: Services) {
             kcolor!(color::DIM, "  ipc       channels that carry bytes and capabilities, also from user mode\n");
             kcolor!(color::DIM, "  drivers   PCI, virtio entropy, disk and network, real-time clock: all services\n");
             kcolor!(color::DIM, "  files     AevFS on the virtio disk; programs get a read-only handle\n");
-            kcolor!(color::DIM, "  network   ARP, IPv4, ICMP, UDP, DHCP, DNS and a TCP client\n");
+            kcolor!(color::DIM, "  network   ARP, IPv4, ICMP, UDP, DHCP, DNS, TCP and TLS (fetch https://…)\n");
+            kcolor!(color::DIM, "  windows   a compositor and a mouse; each window is a capability\n");
         }
         "mem" => {
             let m = memory::stats();

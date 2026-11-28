@@ -1,6 +1,6 @@
 [package]
 name = "aevora-programs"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 publish = false
 
@@ -29,6 +29,16 @@ bench = false
 
 [[bin]]
 name = "files"
+test = false
+bench = false
+
+[[bin]]
+name = "clock"
+test = false
+bench = false
+
+[[bin]]
+name = "sketch"
 test = false
 bench = false
 

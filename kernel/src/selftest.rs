@@ -196,6 +196,7 @@ fn drive(max_ticks: u64, done: impl Fn() -> bool) {
     let mut ex = Executor::new();
     ex.add(services::clock_task());
     ex.add(services::random_task());
+    ex.add(Task::new("windows", Arc::new(Mutex::new(CapSpace::new())), crate::wm::run()));
     let deadline = arch::ticks() + max_ticks;
     while !done() && arch::ticks() < deadline {
         ex.run_until_done(1);
@@ -386,6 +387,54 @@ fn tls() -> TestResult {
     Ok(())
 }
 
+fn mouse_packets() -> TestResult {
+    use crate::mouse::{Decoder, Packet};
+    let mut d = Decoder::default();
+    check!(d.feed(0x00).is_none(), "a byte without the sync bit is skipped");
+    check!(d.feed(0x09).is_none() && d.feed(5).is_none(), "packets take three bytes");
+    check!(d.feed(3) == Some(Packet { dx: 5, dy: -3, left: true, right: false }), "right and up, left button");
+    d.feed(0x38);
+    d.feed(0xfb);
+    check!(d.feed(0xfe) == Some(Packet { dx: -5, dy: 2, left: false, right: false }), "left and down (negative deltas)");
+    Ok(())
+}
+
+fn windows() -> TestResult {
+    use crate::wm;
+    if !wm::available() {
+        return Ok(()); // no screen
+    }
+    let find = |title: &str| wm::app_windows().into_iter().find(|(_, t)| t == title).map(|(id, _)| id);
+
+    let pid = start("sketch", sched::standard_caps())?;
+    drive(300, || find("Sketch").is_some_and(|id| wm::pixel(id, 100, 100) == Some(0xf4f5ff)));
+    let id = find("Sketch").ok_or("sketch never opened a window")?;
+    check!(wm::pixel(id, 100, 100) == Some(0xf4f5ff), "the program drew its paper through its window capability");
+    wm::click(id, 100, 100);
+    drive(200, || wm::pixel(id, 100, 100) == Some(0x7c8cff));
+    check!(wm::pixel(id, 100, 100) == Some(0x7c8cff), "a click went to the program, which drew there");
+
+    let (x, y) = wm::position(id).ok_or("window gone")?;
+    wm::drag_title(id, 40, 25);
+    check!(wm::position(id) == Some((x + 40, y + 25)), "dragging the title bar moves the window");
+
+    wm::close(id);
+    drive(200, || sched::info(pid).is_some_and(|p| !p.state.is_alive()));
+    let p = finished(pid);
+    check!(matches!(p.state, State::Exited(0)), "sketch quit when its window closed: {}", p.state.label());
+    check!(find("Sketch").is_none(), "the window is gone");
+
+    // A window disappears with its program, even if the program never closes it.
+    let clock = start("clock", sched::standard_caps())?;
+    drive(300, || find("Clock").is_some());
+    let cid = find("Clock").ok_or("clock never opened a window")?;
+    check!(sched::kill(clock), "clock was running");
+    drive(100, || find("Clock").is_none());
+    let _ = finished(clock);
+    check!(wm::position(cid).is_none(), "killing the program removed its window");
+    Ok(())
+}
+
 fn dns_parsing() -> TestResult {
     use crate::net::{parse_dns_answer, Error};
     // Answer for "aevora.dev": a CNAME, then an A record, both using name compression.
@@ -425,6 +474,8 @@ const TESTS: &[(&str, fn() -> TestResult)] = &[
     ("network: DHCP, ping, TCP + HTTP", network),
     ("DNS answer parsing", dns_parsing),
     ("TLS: https, wrong name, untrusted issuer", tls),
+    ("mouse packets", mouse_packets),
+    ("windows: draw, click, move, close", windows),
 ];
 
 /// Run every test, print one line each. Returns (passed, failed).

@@ -24,6 +24,7 @@ use x86_64::VirtAddr;
 pub const TIMER_HZ: u64 = 100;
 pub const VECTOR_TIMER: u64 = 32;
 pub const VECTOR_KEYBOARD: u64 = 33;
+pub const VECTOR_MOUSE: u64 = 44;
 
 // ── GDT + TSS ────────────────────────────────────────────────────────────
 
@@ -192,7 +193,7 @@ pub struct ScancodeQueue {
 }
 
 impl ScancodeQueue {
-    const fn new() -> Self {
+    pub const fn new() -> Self {
         #[allow(clippy::declare_interior_mutable_const)]
         const Z: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
         Self { buf: [Z; 128], head: AtomicUsize::new(0), tail: AtomicUsize::new(0) }
@@ -219,6 +220,14 @@ impl ScancodeQueue {
 }
 
 pub static SCANCODES: ScancodeQueue = ScancodeQueue::new();
+/// Raw PS/2 mouse bytes, drained by the window manager.
+pub static MOUSE_BYTES: ScancodeQueue = ScancodeQueue::new();
+
+static MOUSE_PRESENT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub fn has_mouse() -> bool {
+    MOUSE_PRESENT.load(Ordering::Relaxed)
+}
 
 pub fn ticks() -> u64 {
     TICKS.load(Ordering::Relaxed)
@@ -258,11 +267,13 @@ pub fn init() {
         unsafe { asm!("lidt [{}]", in(reg) &ptr, options(readonly, nostack, preserves_flags)) };
     }
 
+    let mouse = crate::mouse::init();
+    MOUSE_PRESENT.store(mouse, Ordering::Relaxed);
     unsafe {
         let mut pics = PICS.lock();
         pics.initialize();
-        // Unmask timer (IRQ0), keyboard (IRQ1) and the cascade (IRQ2) only.
-        pics.write_masks(0b1111_1000, 0b1111_1111);
+        // Unmask timer (IRQ0), keyboard (IRQ1), the cascade (IRQ2) and the mouse (IRQ12).
+        pics.write_masks(0b1111_1000, 0b1110_1111);
 
         // PIT channel 0, rate generator, at TIMER_HZ.
         let divisor = (1_193_182 / TIMER_HZ) as u16;
@@ -327,6 +338,15 @@ extern "C" fn isr_dispatch(frame: &mut TrapFrame) {
             SCANCODES.push(scancode);
             EVENTS.fetch_add(1, Ordering::Release);
             unsafe { PICS.lock().notify_end_of_interrupt(VECTOR_KEYBOARD as u8) };
+            if from_user(frame) {
+                crate::sched::preempt(frame);
+            }
+        }
+        VECTOR_MOUSE => {
+            let byte = unsafe { Port::<u8>::new(0x60).read() };
+            MOUSE_BYTES.push(byte);
+            EVENTS.fetch_add(1, Ordering::Release);
+            unsafe { PICS.lock().notify_end_of_interrupt(VECTOR_MOUSE as u8) };
             if from_user(frame) {
                 crate::sched::preempt(frame);
             }

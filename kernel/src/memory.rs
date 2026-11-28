@@ -15,7 +15,8 @@ use linked_list_allocator::LockedHeap;
 use spin::Mutex;
 
 pub const PAGE_SIZE: u64 = 4096;
-pub const HEAP_SIZE: u64 = 16 * 1024 * 1024;
+/// Room for the compositor's buffers (a few MiB each) and TLS.
+pub const HEAP_SIZE: u64 = 64 * 1024 * 1024;
 
 #[global_allocator]
 static HEAP: LockedHeap = LockedHeap::empty();
