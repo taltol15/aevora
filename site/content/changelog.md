@@ -4,6 +4,13 @@ description: What's new in each version of Aevora.
 ---
 # Changelog
 
+## 0.7 “Connected”
+- **Files that stay.** The kernel has its own file system, AevFS, on a virtual disk. Files survive reboots. Programs can read them through a read-only handle, and only the shell can change them.
+- **Networking.** A network driver and a new network stack: the kernel gets its address by DHCP, answers and sends pings, looks up names, and downloads web pages over TCP.
+- New shell commands: `ls`, `cat`, `write`, `rm`, `net`, `ping`, `host`, `fetch`.
+- A new program, `files`, shows least privilege at work: it can read the disk but is refused when it tries to write.
+- 19 kernel self-tests on every change, on BIOS and UEFI.
+
 ## 0.6 “Ring 3”
 - **Aevora Kernel runs programs.** Each program runs in user mode in its own address space, and the kernel switches between them every 10 ms, so one that never stops can't freeze the system. A program that crashes is stopped on its own.
 - **System calls checked by capabilities.** A program can print, ask services and send messages only through the handles it was given. One started with none can do nothing, and the self-tests prove it.

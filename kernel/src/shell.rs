@@ -154,6 +154,9 @@ async fn execute(cmd: &str, caps: &Arc<Mutex<CapSpace>>, svc: Services) {
             kcolor!(color::DIM, "  tasks     async kernel tasks, each with its own capability space\n");
             kcolor!(color::DIM, "  programs  ring 3 processes with their own page tables, preempted every 10 ms\n");
             kcolor!(color::DIM, "  ipc       channels that carry bytes and capabilities, also from user mode\n");
+            kcolor!(color::DIM, "  drivers   PCI, virtio entropy, disk and network, real-time clock: all services\n");
+            kcolor!(color::DIM, "  files     AevFS on the virtio disk; programs get a read-only handle\n");
+            kcolor!(color::DIM, "  network   ARP, IPv4, ICMP, UDP, DHCP, DNS and a TCP client\n");
         }
         "mem" => {
             let m = memory::stats();
