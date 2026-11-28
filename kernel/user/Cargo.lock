@@ -4,11 +4,11 @@ version = 4
 
 [[package]]
 name = "aevora-programs"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "aevora-rt",
 ]
 
 [[package]]
 name = "aevora-rt"
-version = "0.6.0"
+version = "0.7.0"

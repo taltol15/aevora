@@ -30,6 +30,10 @@ const HELP: &[(&str, &str)] = &[
     ("write <file> <text>", "create or replace a file"),
     ("rm <file>", "delete a file"),
     ("disk [read|write <s> <text>]", "the raw disk: info, or one sector"),
+    ("net", "network card and address"),
+    ("ping <host>", "send 4 echo requests"),
+    ("host <name>", "look up a name with DNS"),
+    ("fetch <url>", "download a web page over TCP (http://…)"),
     ("selftest", "run the kernel self-tests"),
     ("echo <text>", "print text"),
     ("clear", "clear the screen"),
@@ -49,6 +53,7 @@ pub struct Services {
     pub random: Handle,
     pub disk: Handle,
     pub files: Handle,
+    pub net: Handle,
 }
 
 pub async fn run(caps: Arc<Mutex<CapSpace>>, svc: Services) {
@@ -261,6 +266,64 @@ async fn execute(cmd: &str, caps: &Arc<Mutex<CapSpace>>, svc: Services) {
                     }
                 }
                 _ => kcolor!(color::DIM, "  done\n"),
+            }
+        }
+        "net" | "ping" | "host" | "fetch" => {
+            let target = args.first().copied().unwrap_or("");
+            if name != "net" && target.is_empty() {
+                kcolor!(color::WARN, "  usage: {name} <{}>\n", if name == "fetch" { "url" } else { "host" });
+                return;
+            }
+            let rounds = if name == "ping" { 4 } else { 1 };
+            for seq in 1..=rounds {
+                let q = match name {
+                    "net" => "info".into(),
+                    "ping" => alloc::format!("ping {target} {seq}"),
+                    "host" => alloc::format!("resolve {target}"),
+                    _ => alloc::format!("fetch {target}"),
+                };
+                let Some(reply) = ask(caps, svc.net, q.as_bytes()).await else { return };
+                let (status, body) = reply.split_first().unwrap_or((&1, &[]));
+                let text = String::from_utf8_lossy(body);
+                if *status != 0 {
+                    kcolor!(color::BAD, "  {text}\n");
+                    if name != "ping" {
+                        return;
+                    }
+                    continue;
+                }
+                match name {
+                    "ping" => {
+                        let (ip, ms) = text.split_once(' ').unwrap_or((&text, "?"));
+                        // The clock ticks every 10 ms, so that's the finest time we can tell.
+                        let time = if ms == "0" { "< 10".into() } else { String::from(ms) };
+                        kprintln!("  reply from {ip}: seq {seq}, time {time} ms");
+                        task::sleep_ms(500).await;
+                    }
+                    "host" => kprintln!("  {target} is {text}"),
+                    "fetch" => {
+                        let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+                        for (i, line) in head.lines().enumerate() {
+                            if i == 0 {
+                                kcolor!(color::GOOD, "  {line}\n");
+                            } else {
+                                kcolor!(color::DIM, "  {line}\n");
+                            }
+                        }
+                        let lines: Vec<&str> = body.lines().collect();
+                        for line in lines.iter().take(30) {
+                            kprintln!("  {}", line.chars().take(90).collect::<String>());
+                        }
+                        if lines.len() > 30 {
+                            kcolor!(color::DIM, "  … {} more lines ({} bytes in all)\n", lines.len() - 30, body.len());
+                        }
+                    }
+                    _ => {
+                        for line in text.lines() {
+                            kprintln!("  {line}");
+                        }
+                    }
+                }
             }
         }
         "programs" => {

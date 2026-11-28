@@ -143,45 +143,60 @@ impl Queue {
         unsafe { self.base.as_mut_ptr().add(offset as usize) }
     }
 
-    /// Submit a chain of (physical address, length, device-writes) buffers and
-    /// wait until the device is done. Returns the bytes the device wrote.
-    fn run(&mut self, t: &Transport, bufs: &[(u64, u32, bool)]) -> Result<u32, Error> {
-        assert!(!bufs.is_empty() && bufs.len() <= self.size as usize);
+    /// Put a chain of (physical address, length, device-writes) buffers in
+    /// the available ring, using descriptors from `head` on, and ring the doorbell.
+    fn submit(&mut self, t: &Transport, head: u16, bufs: &[(u64, u32, bool)]) {
+        assert!(!bufs.is_empty() && head as usize + bufs.len() <= self.size as usize);
         let desc = self.ptr(0) as *mut Desc;
         for (i, &(addr, len, device_writes)) in bufs.iter().enumerate() {
+            let idx = head as usize + i;
             let mut flags = if device_writes { DESC_WRITE } else { 0 };
             if i + 1 < bufs.len() {
                 flags |= DESC_NEXT;
             }
-            unsafe { write_volatile(desc.add(i), Desc { addr, len, flags, next: i as u16 + 1 }) };
+            unsafe { write_volatile(desc.add(idx), Desc { addr, len, flags, next: idx as u16 + 1 }) };
         }
         // Available ring: flags(u16) idx(u16) ring[size](u16).
         let avail = self.ptr(16 * self.size as u64) as *mut u16;
         unsafe {
-            write_volatile(avail.add(2 + (self.avail_idx % self.size) as usize), 0);
+            write_volatile(avail.add(2 + (self.avail_idx % self.size) as usize), head);
             fence(Ordering::SeqCst);
             self.avail_idx = self.avail_idx.wrapping_add(1);
             write_volatile(avail.add(1), self.avail_idx);
         }
         fence(Ordering::SeqCst);
         t.w16(QUEUE_NOTIFY, self.index);
+    }
 
+    /// The next finished chain, if any: (head descriptor, bytes written by the device).
+    fn take_used(&mut self) -> Option<(u16, u32)> {
         // Used ring: flags(u16) idx(u16) ring[size]{id: u32, len: u32}.
         let used = self.ptr(self.used_offset);
+        if unsafe { read_volatile(used.add(2) as *const u16) } == self.last_used {
+            return None;
+        }
+        fence(Ordering::SeqCst);
+        let elem = unsafe { used.add(4 + 8 * (self.last_used % self.size) as usize) };
+        let (id, len) = unsafe { (read_volatile(elem as *const u32), read_volatile(elem.add(4) as *const u32)) };
+        self.last_used = self.last_used.wrapping_add(1);
+        Some((id as u16, len))
+    }
+
+    /// Submit one request and wait until the device is done with it.
+    fn run(&mut self, t: &Transport, bufs: &[(u64, u32, bool)]) -> Result<u32, Error> {
+        self.submit(t, 0, bufs);
         let mut spins = 0u64;
-        while unsafe { read_volatile(used.add(2) as *const u16) } == self.last_used {
+        loop {
+            if let Some((_, len)) = self.take_used() {
+                let _ = t.r8(ISR); // acknowledge
+                return Ok(len);
+            }
             spins += 1;
             if spins > TIMEOUT_SPINS {
                 return Err(Error::Timeout);
             }
             core::hint::spin_loop();
         }
-        fence(Ordering::SeqCst);
-        let elem = unsafe { used.add(4 + 8 * (self.last_used % self.size) as usize) };
-        let len = unsafe { read_volatile(elem.add(4) as *const u32) };
-        self.last_used = self.last_used.wrapping_add(1);
-        let _ = t.r8(ISR); // acknowledge
-        Ok(len)
     }
 }
 
@@ -293,6 +308,73 @@ pub fn write_sectors(sector: u64, data: &[u8]) -> Result<(), Error> {
     blk_request(b, BLK_OUT, sector, data.len())
 }
 
+// ── Network card ───────────────────────────────────────────────────────────
+
+const NET_F_MAC: u32 = 1 << 5;
+/// The legacy virtio-net header in front of every frame (no offloads used).
+const NET_HDR: usize = 10;
+const RX_BUFFERS: u16 = 16;
+
+struct Net {
+    t: Transport,
+    rx: Queue,
+    tx: Queue,
+    rx_bufs: alloc::vec::Vec<Frame>,
+    tx_buf: Frame,
+    mac: [u8; 6],
+    sent: u64,
+    received: u64,
+}
+
+unsafe impl Send for Net {}
+
+static NET: Mutex<Option<Net>> = Mutex::new(None);
+
+pub fn net_mac() -> Option<[u8; 6]> {
+    NET.lock().as_ref().map(|n| n.mac)
+}
+
+/// (frames sent, frames received)
+pub fn net_counters() -> (u64, u64) {
+    NET.lock().as_ref().map_or((0, 0), |n| (n.sent, n.received))
+}
+
+/// Send one Ethernet frame (without the CRC).
+pub fn net_send(frame: &[u8]) -> Result<(), Error> {
+    let mut guard = NET.lock();
+    let n = guard.as_mut().ok_or(Error::NoDevice)?;
+    if frame.len() + NET_HDR > PAGE_SIZE as usize {
+        return Err(Error::TooBig);
+    }
+    let buf = n.tx_buf.as_mut_ptr();
+    unsafe {
+        core::ptr::write_bytes(buf, 0, NET_HDR);
+        core::ptr::copy_nonoverlapping(frame.as_ptr(), buf.add(NET_HDR), frame.len());
+    }
+    let phys = n.tx_buf.phys;
+    n.tx.run(&n.t, &[(phys, (NET_HDR + frame.len()) as u32, false)])?;
+    n.sent += 1;
+    Ok(())
+}
+
+/// The next received Ethernet frame, if one is waiting.
+pub fn net_recv() -> Option<alloc::vec::Vec<u8>> {
+    let mut guard = NET.lock();
+    let n = guard.as_mut()?;
+    let (id, len) = n.rx.take_used()?;
+    let buf = *n.rx_bufs.get(id as usize)?;
+    let len = (len as usize).min(PAGE_SIZE as usize);
+    let frame = if len > NET_HDR {
+        unsafe { core::slice::from_raw_parts(buf.as_mut_ptr().add(NET_HDR), len - NET_HDR) }.to_vec()
+    } else {
+        alloc::vec::Vec::new()
+    };
+    // Give the buffer back to the device.
+    n.rx.submit(&n.t, id, &[(buf.phys, PAGE_SIZE as u32, true)]);
+    n.received += 1;
+    Some(frame)
+}
+
 // ── Setup ──────────────────────────────────────────────────────────────────
 
 /// Find and start the virtio devices. Returns the names of the drivers that started.
@@ -314,6 +396,29 @@ pub fn init() -> alloc::vec::Vec<&'static str> {
                 t.ready();
                 *BLK.lock() = Some(Blk { t, q, header, data, sectors, read_only: features & BLK_F_RO != 0 });
                 started.push("virtio-blk");
+            }
+        }
+    }
+    if let Some(dev) = pci::find(VENDOR, &[0x1000]) {
+        if let Some((t, features)) = Transport::start(&dev, NET_F_MAC) {
+            let mut mac = [0u8; 6];
+            if features & NET_F_MAC != 0 {
+                for (i, b) in mac.iter_mut().enumerate() {
+                    *b = t.r8(CONFIG + i as u16);
+                }
+            } else {
+                mac = [0x02, 0xae, 0x00, 0x00, 0x00, 0x01]; // locally administered
+            }
+            let rx = t.queue(0);
+            let tx = t.queue(1);
+            let bufs: alloc::vec::Vec<Frame> = (0..RX_BUFFERS).filter_map(|_| memory::allocate_frame()).collect();
+            if let (Some(mut rx), Some(tx), Some(tx_buf), true) = (rx, tx, memory::allocate_frame(), bufs.len() == RX_BUFFERS as usize) {
+                for (i, b) in bufs.iter().enumerate() {
+                    rx.submit(&t, i as u16, &[(b.phys, PAGE_SIZE as u32, true)]);
+                }
+                t.ready();
+                *NET.lock() = Some(Net { t, rx, tx, rx_bufs: bufs, tx_buf, mac, sent: 0, received: 0 });
+                started.push("virtio-net");
             }
         }
     }

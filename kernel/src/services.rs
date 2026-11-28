@@ -1,5 +1,6 @@
 //! System services: ordinary tasks reached only through capabilities.
 use alloc::format;
+use alloc::string::ToString;
 use alloc::sync::Arc;
 use spin::{Lazy, Mutex};
 
@@ -17,6 +18,10 @@ pub static RANDOM: Lazy<Arc<Channel>> = Lazy::new(|| Channel::new("random", 32))
 pub static FILES: Lazy<Arc<Channel>> = Lazy::new(|| Channel::new("files", 32));
 /// The same file service, read-only: `list`, `read`, `df`. Programs get this one.
 pub static FILES_RO: Lazy<Arc<Channel>> = Lazy::new(|| Channel::new("files (read-only)", 32));
+
+/// The network service. Requests: `info`, `ping <host> <seq>`, `resolve <name>`,
+/// `fetch <url>`. Replies start with a status byte (0 ok, 1 error).
+pub static NET: Lazy<Arc<Channel>> = Lazy::new(|| Channel::new("net", 16));
 
 /// The disk driver's request channel. Requests: `info`, `read <sector>`, `write <sector> <text>`.
 pub static DISK: Lazy<Arc<Channel>> = Lazy::new(|| Channel::new("disk", 32));
@@ -96,6 +101,62 @@ pub fn files_task() -> Task {
 /// The read-only file service (what programs get).
 pub fn files_ro_task() -> Task {
     serve("files-ro", &FILES_RO, |req| file_request(req, false))
+}
+
+async fn net_request(req: alloc::vec::Vec<u8>) -> alloc::vec::Vec<u8> {
+    use crate::net;
+    let text = alloc::string::String::from_utf8_lossy(&req).into_owned();
+    let mut parts = text.split_whitespace();
+    let cmd = parts.next().unwrap_or("");
+    let arg = parts.next().unwrap_or("").to_string();
+    let result: Result<alloc::vec::Vec<u8>, net::Error> = match cmd {
+        "info" => match (net::mac(), net::config()) {
+            (None, _) => Err(net::Error::NoCard),
+            (Some(mac), cfg) => {
+                let (tx, rx) = crate::virtio::net_counters();
+                let mut s = format!("mac {}\n", net::format_mac(mac));
+                if let Some(c) = cfg {
+                    s += &format!("ip {}\nmask {}\ngateway {}\ndns {}\n", net::format_ip(c.ip), net::format_ip(c.mask), net::format_ip(c.gateway), net::format_ip(c.dns));
+                }
+                s += &format!("frames {tx} sent, {rx} received\n");
+                Ok(s.into_bytes())
+            }
+        },
+        "ping" => {
+            let seq = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1);
+            match net::resolve(&arg).await {
+                Ok(ip) => net::ping(ip, seq).await.map(|ms| format!("{} {ms}", net::format_ip(ip)).into_bytes()),
+                Err(e) => Err(e),
+            }
+        }
+        "resolve" => net::resolve(&arg).await.map(|ip| net::format_ip(ip).into_bytes()),
+        "fetch" => net::http_get(&arg).await,
+        _ => Ok(b"requests: info, ping <host> <seq>, resolve <name>, fetch <url>".to_vec()),
+    };
+    let (status, payload) = match result {
+        Ok(p) => (0u8, p),
+        Err(e) => (1u8, format!("{e}").into_bytes()),
+    };
+    let mut out = alloc::vec![status];
+    out.extend_from_slice(&payload);
+    out
+}
+
+/// The network service: wraps the network stack.
+pub fn net_task() -> Task {
+    let caps = Arc::new(Mutex::new(CapSpace::new()));
+    let requests = caps.lock().insert(Capability { object: Object::Channel(NET.clone()), rights: Rights::READ });
+    let space = caps.clone();
+    Task::new("net", caps, async move {
+        loop {
+            let (data, handles) = task::until_ok(|| space.lock().recv(requests)).await;
+            let Some(&reply) = handles.first() else { continue };
+            let answer = net_request(data).await;
+            let mut s = space.lock();
+            let _ = s.send(reply, &answer, &[]);
+            let _ = s.close(reply);
+        }
+    })
 }
 
 /// The disk service: wraps the virtio-blk driver.

@@ -358,6 +358,39 @@ fn files_from_user_mode() -> TestResult {
     Ok(())
 }
 
+fn network() -> TestResult {
+    use crate::net;
+    net::mac().ok_or("no virtio network card")?;
+    let cfg = crate::task::block_on(net::dhcp(), 500).ok_or("DHCP timed out")?.map_err(|e| format!("DHCP: {e}"))?;
+    check!(cfg.ip == [10, 0, 2, 15] && cfg.gateway == [10, 0, 2, 2], "DHCP gave {} via {}", net::format_ip(cfg.ip), net::format_ip(cfg.gateway));
+    check!(cfg.dns == [10, 0, 2, 3], "DNS server {}", net::format_ip(cfg.dns));
+    let rtt = crate::task::block_on(net::ping([10, 0, 2, 2], 1), 300).ok_or("ping timed out")?;
+    check!(rtt.is_ok(), "the gateway answers ping: {:?}", rtt.err().map(|e| format!("{e}")));
+    let page = crate::task::block_on(net::http_get("http://10.0.2.100/hello"), 1500).ok_or("fetch timed out")?.map_err(|e| format!("fetch: {e}"))?;
+    let page = String::from_utf8_lossy(&page);
+    check!(page.starts_with("HTTP/1.0 200 OK"), "HTTP status: {:?}", page.lines().next());
+    check!(page.contains("Hello from the host, over TCP."), "page body arrived: {page:?}");
+    Ok(())
+}
+
+fn dns_parsing() -> TestResult {
+    use crate::net::{parse_dns_answer, Error};
+    // Answer for "aevora.dev": a CNAME, then an A record, both using name compression.
+    let mut m = alloc::vec![0x12, 0x34, 0x81, 0x80, 0, 1, 0, 2, 0, 0, 0, 0];
+    m.extend_from_slice(b"\x06aevora\x03dev\x00\x00\x01\x00\x01");
+    m.extend_from_slice(&[0xc0, 12, 0, 5, 0, 1, 0, 0, 0, 60, 0, 4, 3, b'w', b'w', 0xc0]); // CNAME, 4 bytes of data
+    m.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 93, 184, 215, 14]); // A
+    check!(parse_dns_answer(&m, 0x1234) == Some(Ok([93, 184, 215, 14])), "A record found after a CNAME");
+    check!(parse_dns_answer(&m, 0x9999).is_none(), "answers to other queries are ignored");
+    let mut nx = m[..12].to_vec();
+    nx[3] = 0x83;
+    nx[6..8].copy_from_slice(&[0, 0]);
+    nx[4..6].copy_from_slice(&[0, 0]);
+    check!(parse_dns_answer(&nx, 0x1234) == Some(Err(Error::NotFound)), "NXDOMAIN means not found");
+    check!(parse_dns_answer(&m[..20], 0x1234).is_none(), "a cut-off answer is rejected, not read past");
+    Ok(())
+}
+
 const TESTS: &[(&str, fn() -> TestResult)] = &[
     ("heap allocations", heap),
     ("physical frames", frames),
@@ -376,6 +409,8 @@ const TESTS: &[(&str, fn() -> TestResult)] = &[
     ("virtio block driver", block_driver),
     ("file system (AevFS)", file_system),
     ("files from user mode, read-only", files_from_user_mode),
+    ("network: DHCP, ping, TCP + HTTP", network),
+    ("DNS answer parsing", dns_parsing),
 ];
 
 /// Run every test, print one line each. Returns (passed, failed).

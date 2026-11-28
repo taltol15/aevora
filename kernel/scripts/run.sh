@@ -20,7 +20,10 @@ else
   [ -f "$DISK" ] || truncate -s 16M "$DISK"
 fi
 COMMON=(-m 256M -serial stdio -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04
-  -device virtio-rng-pci -drive "file=$DISK,if=virtio,format=raw")
+  -device virtio-rng-pci -drive "file=$DISK,if=virtio,format=raw"
+  # User-mode networking (DHCP, DNS, NAT). 10.0.2.100:80 answers with a test page.
+  -netdev "user,id=n0,guestfwd=tcp:10.0.2.100:80-cmd:sh scripts/test-http.sh"
+  -device virtio-net-pci,netdev=n0)
 if [ "${AEVORA_UEFI:-0}" = "1" ]; then
   OVMF=""
   for f in /usr/share/ovmf/OVMF.fd /usr/share/OVMF/OVMF.fd /usr/share/qemu/OVMF.fd; do

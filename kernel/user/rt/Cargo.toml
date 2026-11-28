@@ -1,6 +1,6 @@
 [package]
 name = "aevora-rt"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 publish = false
 description = "Runtime for Aevora user programs: system calls, print!, panic handling"

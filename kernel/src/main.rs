@@ -17,6 +17,7 @@ mod fs;
 mod input;
 mod keyboard;
 mod memory;
+mod net;
 mod paging;
 mod pci;
 mod qemu;
@@ -118,6 +119,13 @@ extern "C" fn kmain() -> ! {
         Ok(m) => kcolor!(color::DIM, "fs: {}{} files, {} KiB free\n", if m.formatted { "formatted a blank disk · " } else { "" }, m.files, m.free_kib),
         Err(e) => kcolor!(color::DIM, "fs: {e}\n"),
     }
+    if let Some(mac) = net::init() {
+        match task::block_on(net::dhcp(), 5 * arch::TIMER_HZ) {
+            Some(Ok(c)) => kcolor!(color::DIM, "net: {} via DHCP · gateway {} · mac {}\n", net::format_ip(c.ip), net::format_ip(c.gateway), net::format_mac(mac)),
+            Some(Err(e)) => kcolor!(color::DIM, "net: {e}\n"),
+            None => kcolor!(color::DIM, "net: DHCP timed out\n"),
+        }
+    }
     let programs = sched::programs();
     if !programs.is_empty() {
         let names: alloc::vec::Vec<_> = programs.iter().map(|(n, _)| n.as_str()).collect();
@@ -148,6 +156,7 @@ fn start_system() -> ! {
             random: s.insert(Capability { object: Object::Channel(services::RANDOM.clone()), rights: client }),
             disk: s.insert(Capability { object: Object::Channel(services::DISK.clone()), rights: client }),
             files: s.insert(Capability { object: Object::Channel(services::FILES.clone()), rights: client }),
+            net: s.insert(Capability { object: Object::Channel(services::NET.clone()), rights: client }),
         }
     };
 
@@ -157,6 +166,7 @@ fn start_system() -> ! {
     executor.add(services::disk_task());
     executor.add(services::files_task());
     executor.add(services::files_ro_task());
+    executor.add(services::net_task());
     executor.add(Task::new("statusbar", Arc::new(Mutex::new(CapSpace::new())), status_bar()));
     executor.add(Task::new("shell", shell_caps.clone(), shell::run(shell_caps, handles)));
     executor.run()

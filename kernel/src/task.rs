@@ -135,6 +135,21 @@ impl Executor {
     }
 }
 
+/// Run one future to completion on a private executor (at boot, in tests).
+/// Gives up after `max_ticks` timer ticks.
+pub fn block_on<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static, max_ticks: u64) -> Option<T> {
+    let out: Arc<Mutex<Option<T>>> = Arc::new(Mutex::new(None));
+    let slot = out.clone();
+    let mut ex = Executor::new();
+    ex.add(Task::new("block_on", Arc::new(Mutex::new(CapSpace::new())), async move {
+        let v = future.await;
+        *slot.lock() = Some(v);
+    }));
+    ex.run_until_done(max_ticks);
+    let v = out.lock().take();
+    v
+}
+
 /// Wait at least `ms` milliseconds.
 pub async fn sleep_ms(ms: u64) {
     let until = arch::ticks() + (ms * arch::TIMER_HZ).div_ceil(1000);
