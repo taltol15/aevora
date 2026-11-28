@@ -51,6 +51,21 @@ pub enum Error {
     BadAddress,
     NotFound,
     Device(virtio::Error),
+    Tls(TlsFailure),
+}
+
+/// Why a TLS connection failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TlsFailure {
+    /// Not signed by any authority we trust.
+    UnknownIssuer,
+    /// The certificate is for another name.
+    NameMismatch,
+    Expired,
+    BadCertificate,
+    /// The server sent an alert.
+    Alert,
+    Handshake,
 }
 
 impl fmt::Display for Error {
@@ -65,6 +80,14 @@ impl fmt::Display for Error {
             Error::BadAddress => write!(f, "not an address"),
             Error::NotFound => write!(f, "name not found"),
             Error::Device(e) => write!(f, "network card: {e}"),
+            Error::Tls(t) => write!(f, "TLS: {}", match t {
+                TlsFailure::UnknownIssuer => "the certificate isn't from an authority we trust",
+                TlsFailure::NameMismatch => "the certificate is for a different name",
+                TlsFailure::Expired => "the certificate has expired or isn't valid yet (check the clock)",
+                TlsFailure::BadCertificate => "the certificate is invalid",
+                TlsFailure::Alert => "the server ended the handshake",
+                TlsFailure::Handshake => "the handshake failed",
+            }),
         }
     }
 }
@@ -737,7 +760,7 @@ pub async fn ping(ip: Ip, seq: u16) -> Result<u64, Error> {
 
 // ── TCP client ─────────────────────────────────────────────────────────────
 
-async fn tcp_connect(ip: Ip, port: u16) -> Result<(), Error> {
+pub(crate) async fn tcp_connect(ip: Ip, port: u16) -> Result<(), Error> {
     config().ok_or(Error::NotConfigured)?;
     let mac = resolve_mac(ip).await?;
     let isn = random_u32();
@@ -772,7 +795,7 @@ async fn tcp_connect(ip: Ip, port: u16) -> Result<(), Error> {
     Err(Error::NoAnswer)
 }
 
-async fn tcp_send(data: &[u8]) -> Result<(), Error> {
+pub(crate) async fn tcp_send(data: &[u8]) -> Result<(), Error> {
     for chunk in data.chunks(1024) {
         let seq = with(|i| {
             let t = i.tcp.as_mut()?;
@@ -809,6 +832,22 @@ async fn tcp_send(data: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
+/// The next bytes the other side sent, or `None` once it has closed.
+pub(crate) async fn tcp_recv_some(ms: u64) -> Result<Option<Vec<u8>>, Error> {
+    let r = wait(ms, |i| {
+        let t = i.tcp.as_mut()?;
+        if !t.inbox.is_empty() {
+            return Some(Ok(Some(core::mem::take(&mut t.inbox))));
+        }
+        if t.reset {
+            return Some(Err(Error::Reset));
+        }
+        t.remote_fin.then_some(Ok(None))
+    })
+    .await?;
+    r.unwrap_or(Err(Error::NoAnswer))
+}
+
 /// Everything the other side sends until it closes (or `ms` pass).
 async fn tcp_read_to_end(ms: u64) -> Result<Vec<u8>, Error> {
     wait(ms, |i| {
@@ -819,7 +858,7 @@ async fn tcp_read_to_end(ms: u64) -> Result<Vec<u8>, Error> {
     with(|i| i.tcp.as_mut().map(|t| core::mem::take(&mut t.inbox)).unwrap_or_default())
 }
 
-async fn tcp_close() {
+pub(crate) async fn tcp_close() {
     let fin = with(|i| {
         let t = i.tcp.as_mut()?;
         if t.reset {
@@ -836,16 +875,19 @@ async fn tcp_close() {
     let _ = with(|i| i.tcp = None);
 }
 
-/// Fetch `http://host[:port]/path` with HTTP/1.0. Returns the whole response.
+/// Fetch `http://` or `https://host[:port]/path` with HTTP/1.0. Returns the whole response.
 pub async fn http_get(url: &str) -> Result<Vec<u8>, Error> {
-    let rest = url.strip_prefix("http://").unwrap_or(url);
+    let (secure, rest) = match url.strip_prefix("https://") {
+        Some(r) => (true, r),
+        None => (false, url.strip_prefix("http://").unwrap_or(url)),
+    };
     let (hostport, path) = match rest.find('/') {
         Some(p) => (&rest[..p], &rest[p..]),
         None => (rest, "/"),
     };
     let (host, port) = match hostport.rsplit_once(':') {
         Some((h, p)) => (h, p.parse().map_err(|_| Error::BadAddress)?),
-        None => (hostport, 80u16),
+        None => (hostport, if secure { 443 } else { 80 }),
     };
     if host.is_empty() || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
         return Err(Error::BadAddress);
@@ -857,8 +899,12 @@ pub async fn http_get(url: &str) -> Result<Vec<u8>, Error> {
         env!("CARGO_PKG_VERSION")
     );
     let result = async {
-        tcp_send(request.as_bytes()).await?;
-        tcp_read_to_end(10_000).await
+        if secure {
+            crate::tls::exchange(host, request.as_bytes()).await
+        } else {
+            tcp_send(request.as_bytes()).await?;
+            tcp_read_to_end(10_000).await
+        }
     }
     .await;
     tcp_close().await;

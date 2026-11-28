@@ -2,4 +2,9 @@
 target = "x86_64-unknown-none"
 
 [target.x86_64-unknown-none]
-rustflags = ["-C", "relocation-model=static", "-C", "code-model=kernel"]
+rustflags = [
+  "-C", "relocation-model=static", "-C", "code-model=kernel",
+  # The kernel is built without SSE: make the crypto crates use their portable code.
+  "--cfg", "aes_force_soft", "--cfg", "polyval_force_soft", "--cfg", "chacha20_force_soft",
+  "--cfg", "poly1305_force_soft", "--cfg", "curve25519_dalek_backend=\"serial\"",
+]

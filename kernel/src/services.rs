@@ -119,6 +119,7 @@ async fn net_request(req: alloc::vec::Vec<u8>) -> alloc::vec::Vec<u8> {
                     s += &format!("ip {}\nmask {}\ngateway {}\ndns {}\n", net::format_ip(c.ip), net::format_ip(c.mask), net::format_ip(c.gateway), net::format_ip(c.dns));
                 }
                 s += &format!("frames {tx} sent, {rx} received\n");
+                s += &format!("tls trusts {} root certificates\n", crate::tls::root_count());
                 Ok(s.into_bytes())
             }
         },

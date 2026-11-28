@@ -373,6 +373,19 @@ fn network() -> TestResult {
     Ok(())
 }
 
+fn tls() -> TestResult {
+    use crate::net::{self, Error, TlsFailure};
+    let get = |url: &'static str| crate::task::block_on(net::http_get(url), 3000).ok_or(format!("{url}: timed out"));
+    let page = get("https://10.0.2.101/secure")?.map_err(|e| format!("https: {e}"))?;
+    let page = String::from_utf8_lossy(&page);
+    check!(page.starts_with("HTTP/1.0 200 OK") && page.contains("Hello over TLS"), "page over TLS: {page:?}");
+    let wrong_name = get("https://10.0.2.102/")?;
+    check!(wrong_name == Err(Error::Tls(TlsFailure::NameMismatch)), "a certificate for another name is refused: {wrong_name:?}");
+    let self_signed = get("https://10.0.2.103/")?;
+    check!(self_signed == Err(Error::Tls(TlsFailure::UnknownIssuer)), "a self-signed certificate is refused: {self_signed:?}");
+    Ok(())
+}
+
 fn dns_parsing() -> TestResult {
     use crate::net::{parse_dns_answer, Error};
     // Answer for "aevora.dev": a CNAME, then an A record, both using name compression.
@@ -411,6 +424,7 @@ const TESTS: &[(&str, fn() -> TestResult)] = &[
     ("files from user mode, read-only", files_from_user_mode),
     ("network: DHCP, ping, TCP + HTTP", network),
     ("DNS answer parsing", dns_parsing),
+    ("TLS: https, wrong name, untrusted issuer", tls),
 ];
 
 /// Run every test, print one line each. Returns (passed, failed).

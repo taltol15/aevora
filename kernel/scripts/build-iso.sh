@@ -27,6 +27,12 @@ for p in $PROGRAMS; do
   cp "user/target/x86_64-unknown-none/release/$p" "$ROOT/bin/$p"
   MODULES="$MODULES    module_path: boot():/bin/$p\n"
 done
+# The self-test boot also carries the throwaway CA from make-test-certs.sh.
+if [ "$MODE" = "selftest" ] && [ -f target/tls/ca.der ]; then
+  mkdir -p "$ROOT/test"
+  cp target/tls/ca.der "$ROOT/test/ca.der"
+  MODULES="$MODULES    module_path: boot():/test/ca.der\n"
+fi
 # Every boot entry loads the programs next to the kernel.
 CONF=$(awk -v mods="$MODULES" '{ print } /^    path: / { printf "%s", mods }' limine.conf)
 if [ "$MODE" = "selftest" ]; then

@@ -17,6 +17,14 @@ spin = "0.9"
 linked_list_allocator = "0.10"
 pic8259 = "0.11"
 font8x8 = { version = "0.3", default-features = false, features = ["unicode"] }
+# TLS: rustls in no_std mode, with portable RustCrypto primitives and Mozilla's roots.
+rustls = { version = "0.23", default-features = false, features = ["tls12"] }
+rustls-rustcrypto = { version = "0.0.2-alpha", default-features = false, features = ["alloc"] }
+webpki-roots = "1"
+# Randomness for TLS comes from the kernel (virtio-rng / RDRAND).
+getrandom = { version = "0.2", features = ["custom"] }
+# Portable code only: the kernel doesn't use SSE registers.
+sha2 = { version = "0.10", default-features = false, features = ["force-soft"] }
 
 [profile.dev]
 panic = "abort"

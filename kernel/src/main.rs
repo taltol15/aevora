@@ -28,6 +28,7 @@ mod serial;
 mod services;
 mod shell;
 mod task;
+mod tls;
 mod virtio;
 
 use alloc::sync::Arc;
@@ -111,7 +112,13 @@ extern "C" fn kmain() -> ! {
             let path = file.path().to_str().unwrap_or("?");
             // The bootloader keeps module memory mapped; the kernel never reclaims it.
             let image = unsafe { core::slice::from_raw_parts(file.addr() as *const u8, file.size() as usize) };
-            sched::register_program(&sched::short_name(path), image);
+            if path.contains("/test/") && path.ends_with(".der") {
+                // Only the self-test boot entry carries a test certificate authority.
+                tls::add_trust_anchor(image);
+                kcolor!(color::DIM, "tls: trusting a test certificate authority (self-test boot)\n");
+            } else {
+                sched::register_program(&sched::short_name(path), image);
+            }
         }
     }
     kcolor!(color::DIM, "pci: {} devices · drivers: {}\n", pci::devices().len(), if drivers.is_empty() { "none".into() } else { drivers.join(", ") });
