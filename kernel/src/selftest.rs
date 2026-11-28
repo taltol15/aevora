@@ -463,8 +463,15 @@ fn windows() -> TestResult {
     check!(wm::pixel(id, 100, 100) == Some(0x7c8cff), "a click went to the program, which drew there");
 
     let (x, y) = wm::position(id).ok_or("window gone")?;
-    wm::drag_title(id, 40, 25);
-    check!(wm::position(id) == Some((x + 40, y + 25)), "dragging the title bar moves the window");
+    wm::drag_title(id, -200, 25);
+    check!(wm::position(id) == Some((x - 200, y + 25)), "dragging the title bar moves the window");
+
+    wm::drag_grip(id, 100, 60);
+    check!(wm::size(id) == Some((580, 380)), "dragging the corner resizes: {:?}", wm::size(id));
+    check!(wm::pixel(id, 100, 100) == Some(0x7c8cff), "the drawing survives the resize");
+    drive(200, || wm::pixel(id, 10, 380 - 4) == Some(0xe2e5ff));
+    check!(wm::pixel(id, 10, 380 - 4) == Some(0xe2e5ff), "the program heard about it and redrew its bar at the new bottom");
+    check!(wm::pixel(id, 540, 100) == Some(0xf4f5ff), "and painted the new space");
 
     wm::close(id);
     drive(200, || sched::info(pid).is_some_and(|p| !p.state.is_alive()));

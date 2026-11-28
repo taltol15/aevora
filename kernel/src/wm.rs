@@ -30,14 +30,20 @@ use spin::Mutex;
 
 use crate::cap::{CapSpace, Capability, Channel, Handle, Object, Rights};
 use crate::console::{color, Console};
+use crate::font::{self, Face};
 use crate::gfx::{mix, Rect, Surface};
 use crate::keyboard::Key;
 use crate::mouse;
 
 pub const BAR_H: i32 = 40;
 const TITLE_H: i32 = 30;
-const MAX_APP_W: i32 = 960;
-const MAX_APP_H: i32 = 640;
+const MAX_APP_W: i32 = 1200;
+const MAX_APP_H: i32 = 720;
+const MIN_W: i32 = 160;
+const MIN_H: i32 = 90;
+/// The corner you drag to resize a window.
+const GRIP: i32 = 16;
+const UI_SIZE: u16 = 15;
 const TERMINAL_ID: u32 = 1;
 /// Programs in the top bar's launcher.
 const LAUNCHERS: [&str; 3] = ["Terminal", "Clock", "Sketch"];
@@ -92,6 +98,9 @@ impl Window {
     fn close_button(&self) -> Option<Rect> {
         matches!(self.content, Content::App { .. }).then(|| Rect::new(self.x + self.w - 26, self.y - TITLE_H + 7, 16, 16))
     }
+    fn grip(&self) -> Rect {
+        Rect::new(self.x + self.w - GRIP, self.y + self.h - GRIP, GRIP, GRIP)
+    }
 }
 
 pub struct Wm {
@@ -105,6 +114,8 @@ pub struct Wm {
     pointer: (i32, i32),
     status: String,
     drag: Option<(u32, i32, i32)>,
+    /// Resizing: window, pointer at the start, size at the start, the outline so far.
+    resize: Option<(u32, (i32, i32), (i32, i32), Rect)>,
     pressing: Option<u32>,
     left_was_down: bool,
     decoder: mouse::Decoder,
@@ -144,6 +155,7 @@ pub fn init(fb: Framebuffer) {
         pointer: (w / 2, h / 2),
         status: String::new(),
         drag: None,
+        resize: None,
         pressing: None,
         left_was_down: false,
         decoder: mouse::Decoder::default(),
@@ -191,11 +203,11 @@ impl Wm {
     }
 
     fn launcher_rects(&self) -> Vec<Rect> {
-        let mut x = 160;
+        let mut x = 120;
         LAUNCHERS
             .iter()
             .map(|name| {
-                let r = Rect::new(x, 6, name.len() as i32 * 16 + 20, BAR_H - 12);
+                let r = Rect::new(x, 7, font::width(Face::Ui, name, UI_SIZE) + 24, BAR_H - 14);
                 x += r.w + 8;
                 r
             })
@@ -212,14 +224,24 @@ impl Wm {
         s.fill(title_bar, if focused { 0x262b5e } else { 0x181b38 }, clip);
         s.diamond(title_bar.x + 16, title_bar.y + TITLE_H / 2, 6, color::ACCENT, 0xc2a0ff, clip);
         let title_clip = clip.intersect(&Rect::new(title_bar.x, title_bar.y, title_bar.w - 36, TITLE_H));
-        s.text(title_bar.x + 32, title_bar.y + 7, &self.windows[i].title, if focused { color::TEXT } else { color::DIM }, 2, title_clip);
+        font::draw(s, title_bar.x + 30, title_bar.y + 6, &self.windows[i].title, Face::Ui, UI_SIZE, if focused { color::TEXT } else { color::DIM }, title_clip);
         if let Some(c) = close {
             s.fill(c, if focused { 0xff6b6b } else { 0x4a4f7a }, clip);
-            s.text(c.x + 4, c.y + 4, "x", 0xffffff, 1, clip);
+            font::draw(s, c.x + 3, c.y - 2, "×", Face::Ui, 16, 0xffffff, clip);
         }
         match &self.windows[i].content {
             Content::Terminal => s.blit(&self.term.surface, content.x, content.y, clip),
             Content::App { surface, .. } => s.blit(surface, content.x, content.y, clip),
+        }
+        // The resize grip: three short diagonal lines in the corner.
+        let g = self.windows[i].grip();
+        for k in 0..3 {
+            for t in 0..(4 + 4 * k) {
+                let (x, y) = (g.right() - 3 - t, g.bottom() - 3 - (4 + 4 * k) + t);
+                if clip.contains(x, y) {
+                    s.put(x, y, color::DIM);
+                }
+            }
         }
     }
 
@@ -234,13 +256,20 @@ impl Wm {
         s.fill(bar, 0x0c0f22, clip);
         s.fill(Rect::new(0, BAR_H - 1, w, 1), color::BORDER, clip);
         s.diamond(22, BAR_H / 2, 10, color::ACCENT, 0xc2a0ff, clip);
-        s.text(42, 12, "Aevora", color::TEXT, 2, clip);
+        font::draw(s, 40, 9, "Aevora", Face::Ui, 17, color::TEXT, clip);
         for (r, name) in launchers.iter().zip(LAUNCHERS) {
             s.fill(*r, 0x1d2148, clip);
-            s.text(r.x + 10, r.y + 6, name, color::TEXT, 2, clip);
+            font::draw(s, r.x + 12, r.y + 5, name, Face::Ui, UI_SIZE, color::TEXT, clip);
         }
-        let status_w = self.status.chars().count() as i32 * 16;
-        s.text(w - status_w - 20, 12, &self.status, color::DIM, 2, clip);
+        let status_w = font::width(Face::Ui, &self.status, UI_SIZE);
+        font::draw(s, w - status_w - 20, 11, &self.status, Face::Ui, UI_SIZE, color::DIM, clip);
+    }
+
+    fn draw_outline(&mut self, r: Rect, clip: Rect) {
+        let s = &mut self.screen;
+        for edge in [Rect::new(r.x, r.y, r.w, 2), Rect::new(r.x, r.bottom() - 2, r.w, 2), Rect::new(r.x, r.y, 2, r.h), Rect::new(r.right() - 2, r.y, 2, r.h)] {
+            s.fill(edge, color::ACCENT, clip);
+        }
     }
 
     fn draw_pointer(&mut self, clip: Rect) {
@@ -271,6 +300,9 @@ impl Wm {
             if !self.windows[i].with_shadow().intersect(&clip).is_empty() {
                 self.draw_window(i, clip);
             }
+        }
+        if let Some((_, _, _, outline)) = self.resize {
+            self.draw_outline(outline, clip);
         }
         self.draw_bar(clip);
         self.draw_pointer(clip);
@@ -354,8 +386,11 @@ impl Wm {
         }
         let i = self.windows.iter().rposition(|w| w.frame().contains(x, y))?;
         let (id, title_bar, content, close) = (self.windows[i].id, self.windows[i].title_bar(), self.windows[i].content(), self.windows[i].close_button());
+        let (grip, size) = (self.windows[i].grip(), (self.windows[i].w, self.windows[i].h));
         self.raise(id);
-        if close.is_some_and(|c| c.contains(x, y)) {
+        if grip.contains(x, y) {
+            self.resize = Some((id, (x, y), size, self.windows[self.windows.len() - 1].frame()));
+        } else if close.is_some_and(|c| c.contains(x, y)) {
             self.send_event(id, "close");
             self.remove(id);
         } else if title_bar.contains(x, y) {
@@ -367,8 +402,23 @@ impl Wm {
         None
     }
 
+    fn max_size(&self) -> (i32, i32) {
+        (MAX_APP_W.min(self.screen.w - 20), MAX_APP_H.min(self.screen.h - BAR_H - TITLE_H - 10))
+    }
+
     fn pointer_moved(&mut self, x: i32, y: i32) {
-        if let Some((id, ox, oy)) = self.drag {
+        if let Some((id, start, (w0, h0), old)) = self.resize {
+            if let Some(i) = self.index(id) {
+                let (mw, mh) = self.max_size();
+                let w = (w0 + x - start.0).clamp(MIN_W, mw);
+                let h = (h0 + y - start.1).clamp(MIN_H, mh);
+                let win = &self.windows[i];
+                let outline = Rect::new(win.x - 1, win.y - TITLE_H - 1, w + 2, h + TITLE_H + 2);
+                self.resize = Some((id, start, (w0, h0), outline));
+                self.damage(old);
+                self.damage(outline);
+            }
+        } else if let Some((id, ox, oy)) = self.drag {
             if let Some(i) = self.index(id) {
                 let before = self.windows[i].with_shadow();
                 let w = &mut self.windows[i];
@@ -400,11 +450,40 @@ impl Wm {
         } else if p.left && (p.dx != 0 || p.dy != 0) {
             self.pointer_moved(x, y);
         } else if !p.left {
+            if let Some((id, _, _, outline)) = self.resize.take() {
+                self.damage(outline);
+                self.apply_resize(id, outline.w - 2, outline.h - TITLE_H - 2);
+            }
             self.drag = None;
             self.pressing = None;
         }
         self.left_was_down = p.left;
         launch
+    }
+
+    /// Give a window a new content size, keeping what it showed.
+    fn apply_resize(&mut self, id: u32, w: i32, h: i32) {
+        let Some(i) = self.index(id) else { return };
+        if (self.windows[i].w, self.windows[i].h) == (w, h) {
+            return;
+        }
+        let before = self.windows[i].with_shadow();
+        self.damage(before);
+        match &mut self.windows[i].content {
+            Content::Terminal => self.term.resize(w, h),
+            Content::App { surface, .. } => {
+                let mut next = Surface::new(w, h, color::PANEL);
+                let all = next.bounds();
+                next.blit(surface, 0, 0, all);
+                *surface = next;
+            }
+        }
+        self.windows[i].w = w;
+        self.windows[i].h = h;
+        self.term.take_dirty();
+        let after = self.windows[i].with_shadow();
+        self.damage(after);
+        self.send_event(id, &alloc::format!("resize {w} {h}"));
     }
 
     // ── The window service ─────────────────────────────────────────────
@@ -504,12 +583,15 @@ impl Wm {
                         changed = changed.union(&r);
                     }
                 }
-                "text" => {
+                "text" | "ctext" => {
                     if let (Some(x), Some(y), Some(c), Some(scale)) = (num(0), num(1), hex(2), num(3)) {
-                        let scale = scale.clamp(1, 6);
+                        let size = font::size_for_scale(scale);
                         let s: String = rest.splitn(5, ' ').nth(4).unwrap_or("").chars().take(200).collect();
-                        surface.text(x, y, &s, c, scale, all);
-                        let r = Rect::new(x, y, s.chars().count() as i32 * 8 * scale, 8 * scale).intersect(&all);
+                        let width = font::width(Face::Ui, &s, size);
+                        // ctext: centred on x.
+                        let x = if op == "ctext" { x - width / 2 } else { x };
+                        font::draw(surface, x, y, &s, Face::Ui, size, c, all);
+                        let r = Rect::new(x, y, width + 2, font::line_height(size)).intersect(&all);
                         changed = changed.union(&r);
                     }
                 }
@@ -663,6 +745,24 @@ pub fn position(id: u32) -> Option<(i32, i32)> {
 }
 
 /// Drag a window by its title bar, as if with the mouse.
+/// Window content size.
+pub fn size(id: u32) -> Option<(i32, i32)> {
+    with(|wm| wm.index(id).map(|i| (wm.windows[i].w, wm.windows[i].h))).flatten()
+}
+
+/// Drag a window's resize grip, as if with the mouse.
+pub fn drag_grip(id: u32, dx: i32, dy: i32) {
+    with(|wm| {
+        if let Some(i) = wm.index(id) {
+            let g = wm.windows[i].grip();
+            wm.pointer = (g.x + 8, g.y + 8);
+            wm.on_packet(mouse::Packet { dx: 0, dy: 0, left: true, right: false });
+            wm.on_packet(mouse::Packet { dx, dy, left: true, right: false });
+            wm.on_packet(mouse::Packet { dx: 0, dy: 0, left: false, right: false });
+        }
+    });
+}
+
 pub fn drag_title(id: u32, dx: i32, dy: i32) {
     with(|wm| {
         if let Some(i) = wm.index(id) {

@@ -159,6 +159,7 @@ impl Surface {
         }
     }
 
+    #[allow(dead_code)]
     pub fn text(&mut self, x: i32, y: i32, s: &str, fg: u32, scale: i32, clip: Rect) {
         for (i, ch) in s.chars().enumerate() {
             self.glyph(x + i as i32 * 8 * scale, y, ch, fg, None, scale, clip);

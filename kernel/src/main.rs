@@ -15,6 +15,7 @@ mod cloud;
 mod console;
 mod elf;
 mod gfx;
+mod font;
 mod fs;
 mod input;
 mod keyboard;
@@ -96,6 +97,7 @@ extern "C" fn kmain() -> ! {
 
     if let Some(fb) = FRAMEBUFFER.get_response().and_then(|r| r.framebuffers().next()) {
         if fb.bpp() == 32 {
+            font::init();
             wm::init(wm::Framebuffer {
                 ptr: fb.addr(),
                 width: fb.width() as usize,

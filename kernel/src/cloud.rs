@@ -36,7 +36,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Error::NotLinked => write!(f, "not linked to an Aevora ID. Use: cloud link <code>"),
-            Error::Net(e) => write!(f, "{e}"),
+            Error::Net(e) => write!(f, "can't reach Aevora Cloud: {e}"),
             Error::Server(401, _) => write!(f, "the cloud doesn't know this session any more (signed out?). Link again"),
             Error::Server(status, msg) => write!(f, "the cloud said {status}: {msg}"),
             Error::BadAnswer => write!(f, "the cloud's answer didn't make sense"),

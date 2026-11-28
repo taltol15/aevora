@@ -3,6 +3,7 @@
 //! `kprint!` also goes to the serial port.
 use core::fmt::{self, Write};
 
+use crate::font::{self, Face};
 use crate::gfx::{Rect, Surface};
 use crate::wm;
 
@@ -19,11 +20,11 @@ pub mod color {
     pub const WALL: [u32; 4] = [0x0b1026, 0x3b2a8c, 0x0f6e8c, 0xc2407a];
 }
 
-const SCALE: i32 = 2;
-/// Character cell: 16 px wide, 20 px tall (2 px of air above and below).
-const CELL: i32 = 8 * SCALE;
-const LINE: i32 = CELL + 4;
-const GLYPH_TOP: i32 = 2;
+/// JetBrains Mono at 16 px in a 10 × 21 px cell.
+const FONT_SIZE: u16 = 16;
+const CELL: i32 = 10;
+const LINE: i32 = 21;
+const GLYPH_TOP: i32 = 1;
 const PAD: i32 = 12;
 
 pub struct Console {
@@ -40,9 +41,36 @@ pub struct Console {
 impl Console {
     /// A terminal that fills a `w` × `h` pixel area.
     pub fn new(w: i32, h: i32) -> Self {
-        let cols = ((w - 2 * PAD) / CELL).max(10);
-        let rows = ((h - 2 * PAD) / LINE).max(3);
+        let (cols, rows) = Self::grid(w, h);
         Console { surface: Surface::new(w, h, color::PANEL), cols, rows, col: 0, row: 0, fg: color::TEXT, dirty: Rect::new(0, 0, w, h) }
+    }
+
+    fn grid(w: i32, h: i32) -> (i32, i32) {
+        (((w - 2 * PAD) / CELL).max(10), ((h - 2 * PAD) / LINE).max(3))
+    }
+
+    /// Change the terminal's size, keeping what's on screen (the newest lines
+    /// stay if it gets shorter).
+    pub fn resize(&mut self, w: i32, h: i32) {
+        let (cols, rows) = Self::grid(w, h);
+        let mut next = Surface::new(w, h, color::PANEL);
+        let shift = (self.row + 1 - rows).max(0);
+        let mut old = core::mem::replace(&mut self.surface, Surface::new(1, 1, 0));
+        // Move the kept lines up, then copy what fits.
+        if shift > 0 {
+            let start = (PAD * old.w) as usize;
+            let by = (shift * LINE * old.w) as usize;
+            let len = old.px.len() - start - by;
+            old.px.copy_within(start + by..start + by + len, start);
+        }
+        let keep = Rect::new(0, 0, w.min(PAD + cols * CELL), h.min(PAD + rows * LINE));
+        next.blit(&old, 0, 0, keep);
+        self.surface = next;
+        self.cols = cols;
+        self.rows = rows;
+        self.row = (self.row - shift).min(rows - 1);
+        self.col = self.col.min(cols - 1);
+        self.dirty = self.surface.bounds();
     }
 
     pub fn size(&self) -> (usize, usize) {
@@ -113,8 +141,10 @@ impl Console {
                 }
                 let (x, y) = self.cell_xy(self.col, self.row);
                 let all = self.surface.bounds();
-                self.surface.glyph(x, y + GLYPH_TOP, c, self.fg, Some(color::PANEL), SCALE, all);
-                self.touch(Rect::new(x, y, CELL, LINE));
+                let cell = Rect::new(x, y, CELL, LINE);
+                self.surface.fill(cell, color::PANEL, all);
+                font::draw_char(&mut self.surface, x, y + GLYPH_TOP, c, Face::Mono, FONT_SIZE, self.fg, cell);
+                self.touch(cell);
                 self.col += 1;
             }
         }
@@ -124,7 +154,7 @@ impl Console {
     pub fn cursor(&mut self, visible: bool) {
         if self.col < self.cols {
             let (x, y) = self.cell_xy(self.col, self.row);
-            let r = Rect::new(x, y + GLYPH_TOP + CELL, CELL, 2);
+            let r = Rect::new(x, y + LINE - 3, CELL, 2);
             let all = self.surface.bounds();
             self.surface.fill(r, if visible { color::ACCENT } else { color::PANEL }, all);
             self.touch(r);

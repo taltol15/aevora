@@ -201,6 +201,8 @@ pub mod gui {
         Special(u8),
         Click(i32, i32),
         Drag(i32, i32),
+        /// The window's content area changed size.
+        Resize(i32, i32),
         Close,
     }
 
@@ -219,6 +221,7 @@ pub mod gui {
             "close" => Some(Event::Close),
             "click" => xy(rest).map(|(x, y)| Event::Click(x, y)),
             "drag" => xy(rest).map(|(x, y)| Event::Drag(x, y)),
+            "resize" => xy(rest).map(|(w, h)| Event::Resize(w, h)),
             "key" => match rest {
                 "enter" => Some(Event::Special(ENTER)),
                 "backspace" => Some(Event::Special(BACKSPACE)),
