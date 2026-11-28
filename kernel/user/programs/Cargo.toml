@@ -1,0 +1,28 @@
+[package]
+name = "aevora-programs"
+version = "0.6.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+aevora-rt = { path = "../rt" }
+
+[[bin]]
+name = "hello"
+test = false
+bench = false
+
+[[bin]]
+name = "spinner"
+test = false
+bench = false
+
+[[bin]]
+name = "crash"
+test = false
+bench = false
+
+[[bin]]
+name = "snoop"
+test = false
+bench = false

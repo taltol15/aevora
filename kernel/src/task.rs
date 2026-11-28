@@ -3,7 +3,7 @@
 //! A task is a Rust future. The executor polls tasks round-robin; when none
 //! can make progress it halts the CPU until the next interrupt (timer or
 //! keyboard), then polls again. Simple, and it uses no CPU while idle.
-//! (Preemptive threads in separate address spaces are the next step.)
+//! User processes (see [`crate::sched`]) get the CPU when no task can run.
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -118,6 +118,11 @@ impl Executor {
         WOKEN.store(false, Ordering::Release);
         self.poll_all();
         if WOKEN.load(Ordering::Acquire) {
+            return;
+        }
+        if crate::sched::has_runnable() {
+            // Lend the CPU to user processes until the next interrupt.
+            crate::sched::run_processes();
             return;
         }
         // Nothing to do: sleep until an interrupt, unless one already arrived.

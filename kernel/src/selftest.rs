@@ -13,6 +13,7 @@ use crate::cap::{self, CapError, CapSpace, Capability, Object, Rights};
 use crate::console::color;
 use crate::keyboard::{Decoder, Key};
 use crate::task::{Executor, Task};
+use crate::sched::{self, State};
 use crate::{arch, kcolor, memory, services};
 
 type TestResult = Result<(), String>;
@@ -190,6 +191,77 @@ fn console() -> TestResult {
     }
 }
 
+/// Run kernel tasks (a clock service) and user processes until `done` or a deadline.
+fn drive(max_ticks: u64, done: impl Fn() -> bool) {
+    let mut ex = Executor::new();
+    ex.add(services::clock_task());
+    let deadline = arch::ticks() + max_ticks;
+    while !done() && arch::ticks() < deadline {
+        ex.run_until_done(1);
+    }
+}
+
+fn start(name: &str, caps: CapSpace) -> Result<u64, String> {
+    sched::spawn(name, caps).map_err(|e| format!("{name}: {e}"))
+}
+
+fn finished(pid: u64) -> sched::ProcInfo {
+    let p = sched::info(pid).expect("process listed");
+    sched::reap(pid);
+    p
+}
+
+fn user_mode() -> TestResult {
+    let frames_before = memory::stats().frames_allocated;
+    let pid = start("hello", sched::standard_caps())?;
+    drive(300, || sched::info(pid).is_some_and(|p| !p.state.is_alive()));
+    let p = finished(pid);
+    let out = String::from_utf8_lossy(&p.output);
+    check!(matches!(p.state, State::Exited(0)), "hello ended with: {}", p.state.label());
+    check!(out.contains("hello from user mode"), "hello printed through its console capability: {out:?}");
+    check!(out.contains("the clock service says: up "), "a ring 3 process asked a kernel service over IPC: {out:?}");
+    check!(memory::stats().frames_allocated == frames_before, "the process's memory was given back");
+    Ok(())
+}
+
+fn fault_isolation() -> TestResult {
+    let pid = start("crash", sched::standard_caps())?;
+    drive(200, || sched::info(pid).is_some_and(|p| !p.state.is_alive()));
+    let p = finished(pid);
+    let out = String::from_utf8_lossy(&p.output);
+    check!(matches!(&p.state, State::Faulted(w) if w.contains("page fault") && w.contains("touching 0x0")), "crash was stopped: {}", p.state.label());
+    check!(out.contains("about to write") && !out.contains("never prints"), "crash ran up to the bad write: {out:?}");
+    Ok(())
+}
+
+fn no_capability_no_access() -> TestResult {
+    // snoop gets nothing: it can't print, guess handles, or read the kernel.
+    let pid = start("snoop", CapSpace::new())?;
+    drive(200, || sched::info(pid).is_some_and(|p| !p.state.is_alive()));
+    let p = finished(pid);
+    check!(p.output.is_empty(), "snoop printed without a console handle");
+    match &p.state {
+        State::Faulted(w) => check!(w.contains("touching 0xffffffff80000000"), "snoop stopped for the wrong reason: {w}"),
+        other => return Err(format!("isolation broken, snoop {}", other.label())),
+    }
+    Ok(())
+}
+
+fn preemption() -> TestResult {
+    let frames_before = memory::stats().frames_allocated;
+    let a = start("spinner", sched::standard_caps())?;
+    let b = start("spinner", sched::standard_caps())?;
+    let t0 = arch::ticks();
+    drive(400, || [a, b].iter().all(|&p| sched::info(p).is_some_and(|i| i.cpu_ticks >= 3)));
+    let (ia, ib) = (sched::info(a).ok_or("a gone")?, sched::info(b).ok_or("b gone")?);
+    check!(sched::kill(a) && sched::kill(b), "spinners were still running");
+    let (_, _) = (finished(a), finished(b));
+    check!(ia.cpu_ticks >= 3 && ib.cpu_ticks >= 3, "both never-yielding programs got the CPU ({} and {} ticks)", ia.cpu_ticks, ib.cpu_ticks);
+    check!(arch::ticks() > t0, "the kernel kept its clock running");
+    check!(memory::stats().frames_allocated == frames_before, "killed processes gave their memory back");
+    Ok(())
+}
+
 const TESTS: &[(&str, fn() -> TestResult)] = &[
     ("heap allocations", heap),
     ("physical frames", frames),
@@ -198,6 +270,10 @@ const TESTS: &[(&str, fn() -> TestResult)] = &[
     ("capability rights", capabilities),
     ("IPC between tasks", ipc_between_tasks),
     ("graphical console", console),
+    ("user mode program and syscalls", user_mode),
+    ("faulting program is isolated", fault_isolation),
+    ("no capability, no access", no_capability_no_access),
+    ("preemptive scheduling", preemption),
 ];
 
 /// Run every test, print one line each. Returns (passed, failed).

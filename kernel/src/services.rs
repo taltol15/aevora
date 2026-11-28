@@ -1,10 +1,21 @@
 //! System services: ordinary tasks reached only through capabilities.
 use alloc::format;
 use alloc::sync::Arc;
-use spin::Mutex;
+use spin::{Lazy, Mutex};
 
-use crate::cap::{CapSpace, Handle};
+use crate::cap::{CapSpace, Capability, Channel, Handle, Object, Rights};
+use crate::task::Task;
 use crate::{arch, memory, task};
+
+/// The clock service's request channel. Whoever holds a WRITE handle to it can ask.
+pub static CLOCK: Lazy<Arc<Channel>> = Lazy::new(|| Channel::new("clock", 32));
+
+/// A task running the clock service on [`CLOCK`].
+pub fn clock_task() -> Task {
+    let caps = Arc::new(Mutex::new(CapSpace::new()));
+    let requests = caps.lock().insert(Capability { object: Object::Channel(CLOCK.clone()), rights: Rights::READ });
+    Task::new("clock", caps.clone(), clock_service(caps, requests))
+}
 
 /// The clock service. Each request carries a reply channel (a transferred
 /// capability); the service answers on it and then drops it.

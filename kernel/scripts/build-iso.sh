@@ -14,17 +14,27 @@ make -s -C target/limine >/dev/null
 
 cargo build --release --quiet
 KERNEL=target/x86_64-unknown-none/release/aevora-kernel
+# User programs: a separate workspace, built for ring 3 at 0x400000.
+(cd user && cargo build --release --quiet)
+PROGRAMS="hello spinner crash snoop"
 
 ROOT=target/iso_root
 rm -rf "$ROOT"
-mkdir -p "$ROOT/boot/limine" "$ROOT/EFI/BOOT"
+mkdir -p "$ROOT/boot/limine" "$ROOT/EFI/BOOT" "$ROOT/bin"
 cp "$KERNEL" "$ROOT/boot/aevora-kernel"
+MODULES=""
+for p in $PROGRAMS; do
+  cp "user/target/x86_64-unknown-none/release/$p" "$ROOT/bin/$p"
+  MODULES="$MODULES    module_path: boot():/bin/$p\n"
+done
+# Every boot entry loads the programs next to the kernel.
+CONF=$(awk -v mods="$MODULES" '{ print } /^    path: / { printf "%s", mods }' limine.conf)
 if [ "$MODE" = "selftest" ]; then
   # Boot straight into the self-test entry.
-  sed -e 's/^timeout: .*/timeout: 0/' -e '/^\/Aevora Kernel$/,/^$/d' limine.conf > "$ROOT/boot/limine/limine.conf"
+  printf '%s\n' "$CONF" | sed -e 's/^timeout: .*/timeout: 0/' -e '/^\/Aevora Kernel$/,/^$/d' > "$ROOT/boot/limine/limine.conf"
   OUT=target/aevora-selftest.iso
 else
-  cp limine.conf "$ROOT/boot/limine/limine.conf"
+  printf '%s\n' "$CONF" > "$ROOT/boot/limine/limine.conf"
   OUT=target/aevora.iso
 fi
 cp target/limine/limine-bios.sys target/limine/limine-bios-cd.bin target/limine/limine-uefi-cd.bin "$ROOT/boot/limine/"

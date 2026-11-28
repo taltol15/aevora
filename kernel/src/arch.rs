@@ -6,6 +6,9 @@
 //!   (This avoids the nightly-only `x86-interrupt` ABI: the kernel builds on
 //!   stable Rust.)
 //! - The legacy PICs remapped to vectors 32–47, and the PIT at 100 Hz.
+//! - Ring 3: user code and data segments, a TSS stack for traps from user
+//!   mode, `int 0x80` for system calls and `int 0x81` for the kernel to hand
+//!   the CPU to a user process (see [`crate::sched`]).
 use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -25,12 +28,19 @@ pub const VECTOR_KEYBOARD: u64 = 33;
 // ── GDT + TSS ────────────────────────────────────────────────────────────
 
 const DOUBLE_FAULT_IST: u16 = 0;
+pub const VECTOR_SYSCALL: u64 = 0x80;
+pub const VECTOR_KERNEL_YIELD: u64 = 0x81;
 
 static TSS: Lazy<TaskStateSegment> = Lazy::new(|| {
-    static mut STACK: [u8; 32 * 1024] = [0; 32 * 1024];
+    static mut DOUBLE_FAULT_STACK: [u8; 32 * 1024] = [0; 32 * 1024];
+    // Every trap from ring 3 lands here. One stack is enough: interrupts stay
+    // off while on it, and the scheduler copies the saved registers out.
+    static mut USER_TRAP_STACK: [u8; 32 * 1024] = [0; 32 * 1024];
     let mut tss = TaskStateSegment::new();
-    let start = VirtAddr::from_ptr(core::ptr::addr_of!(STACK));
-    tss.interrupt_stack_table[DOUBLE_FAULT_IST as usize] = start + 32 * 1024u64;
+    let df = VirtAddr::from_ptr(core::ptr::addr_of!(DOUBLE_FAULT_STACK));
+    tss.interrupt_stack_table[DOUBLE_FAULT_IST as usize] = df + 32 * 1024u64;
+    let user = VirtAddr::from_ptr(core::ptr::addr_of!(USER_TRAP_STACK));
+    tss.privilege_stack_table[0] = user + 32 * 1024u64;
     tss
 });
 
@@ -38,6 +48,8 @@ struct Gdt {
     table: GlobalDescriptorTable,
     code: SegmentSelector,
     data: SegmentSelector,
+    user_code: SegmentSelector,
+    user_data: SegmentSelector,
     tss: SegmentSelector,
 }
 
@@ -46,14 +58,21 @@ static GDT: Lazy<Gdt> = Lazy::new(|| {
     let code = table.append(Descriptor::kernel_code_segment());
     let data = table.append(Descriptor::kernel_data_segment());
     let tss = table.append(Descriptor::tss_segment(&TSS));
-    Gdt { table, code, data, tss }
+    let user_data = table.append(Descriptor::user_data_segment());
+    let user_code = table.append(Descriptor::user_code_segment());
+    Gdt { table, code, data, user_code, user_data, tss }
 });
+
+/// Selectors (with RPL 3) for entering ring 3: (code, stack).
+pub fn user_selectors() -> (u64, u64) {
+    (GDT.user_code.0 as u64 | 3, GDT.user_data.0 as u64 | 3)
+}
 
 // ── Interrupt stubs (assembly) ───────────────────────────────────────────
 
 /// Registers saved by the stubs, in memory order (lowest address first).
 #[repr(C)]
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct TrapFrame {
     pub r15: u64, pub r14: u64, pub r13: u64, pub r12: u64,
     pub r11: u64, pub r10: u64, pub r9: u64, pub r8: u64,
@@ -96,6 +115,7 @@ global_asm!(
     stub_err!(30), stub_noerr!(31), stub_noerr!(32), stub_noerr!(33), stub_noerr!(34), stub_noerr!(35),
     stub_noerr!(36), stub_noerr!(37), stub_noerr!(38), stub_noerr!(39), stub_noerr!(40), stub_noerr!(41),
     stub_noerr!(42), stub_noerr!(43), stub_noerr!(44), stub_noerr!(45), stub_noerr!(46), stub_noerr!(47),
+    stub_noerr!(128), stub_noerr!(129),
     ".section .rodata",
     ".balign 8",
     ".global AEVORA_ISR_TABLE",
@@ -104,12 +124,13 @@ global_asm!(
     "  .quad isr_12, isr_13, isr_14, isr_15, isr_16, isr_17, isr_18, isr_19, isr_20, isr_21, isr_22, isr_23",
     "  .quad isr_24, isr_25, isr_26, isr_27, isr_28, isr_29, isr_30, isr_31, isr_32, isr_33, isr_34, isr_35",
     "  .quad isr_36, isr_37, isr_38, isr_39, isr_40, isr_41, isr_42, isr_43, isr_44, isr_45, isr_46, isr_47",
+    "  .quad isr_128, isr_129",
     ".section .text",
     dispatch = sym isr_dispatch,
 );
 
 extern "C" {
-    static AEVORA_ISR_TABLE: [u64; 48];
+    static AEVORA_ISR_TABLE: [u64; 50];
 }
 
 // ── IDT ──────────────────────────────────────────────────────────────────
@@ -129,12 +150,13 @@ struct Gate {
 impl Gate {
     const MISSING: Gate = Gate { offset_low: 0, selector: 0, ist: 0, type_attr: 0, offset_mid: 0, offset_high: 0, reserved: 0 };
 
-    fn interrupt(handler: u64, selector: u16, ist: u8) -> Gate {
+    /// A 64-bit interrupt gate (interrupts off on entry). `dpl` 3 lets ring 3 use `int`.
+    fn interrupt(handler: u64, selector: u16, ist: u8, dpl: u8) -> Gate {
         Gate {
             offset_low: handler as u16,
             selector,
             ist,
-            type_attr: 0x8E, // present, ring 0, 64-bit interrupt gate
+            type_attr: 0x8E | (dpl << 5),
             offset_mid: (handler >> 16) as u16,
             offset_high: (handler >> 32) as u32,
             reserved: 0,
@@ -226,10 +248,12 @@ pub fn init() {
     {
         let mut idt = IDT.lock();
         let table = unsafe { &*core::ptr::addr_of!(AEVORA_ISR_TABLE) };
-        for (vector, &handler) in table.iter().enumerate() {
+        for (vector, &handler) in table[..48].iter().enumerate() {
             let ist = if vector == 8 { DOUBLE_FAULT_IST as u8 + 1 } else { 0 };
-            idt.0[vector] = Gate::interrupt(handler, gdt.code.0, ist);
+            idt.0[vector] = Gate::interrupt(handler, gdt.code.0, ist, 0);
         }
+        idt.0[VECTOR_SYSCALL as usize] = Gate::interrupt(table[48], gdt.code.0, 0, 3);
+        idt.0[VECTOR_KERNEL_YIELD as usize] = Gate::interrupt(table[49], gdt.code.0, 0, 0);
         let ptr = DescriptorTablePointer { limit: (core::mem::size_of::<Idt>() - 1) as u16, base: idt.0.as_ptr() as u64 };
         unsafe { asm!("lidt [{}]", in(reg) &ptr, options(readonly, nostack, preserves_flags)) };
     }
@@ -258,8 +282,25 @@ const EXCEPTIONS: [&str; 32] = [
     "hypervisor injection", "VMM communication", "security", "reserved",
 ];
 
+fn from_user(frame: &TrapFrame) -> bool {
+    frame.cs & 3 == 3
+}
+
 extern "C" fn isr_dispatch(frame: &mut TrapFrame) {
     match frame.vector {
+        v if v < 32 && from_user(frame) => {
+            // A user process broke a rule: stop it, keep the system running.
+            let cr2: u64;
+            unsafe { asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags)) };
+            let what = if v == 14 {
+                alloc::format!("{} at {:#x} touching {cr2:#x}", EXCEPTIONS[v as usize], frame.rip)
+            } else {
+                alloc::format!("{} at {:#x}", EXCEPTIONS[v as usize], frame.rip)
+            };
+            crate::sched::fault(frame, what);
+        }
+        VECTOR_SYSCALL if from_user(frame) => crate::sched::syscall(frame),
+        VECTOR_KERNEL_YIELD if !from_user(frame) => crate::sched::kernel_yield(frame),
         3 => {
             // int3: recoverable. Used by the self-test to prove exceptions return.
             BREAKPOINTS.fetch_add(1, Ordering::Relaxed);
@@ -277,14 +318,25 @@ extern "C" fn isr_dispatch(frame: &mut TrapFrame) {
             TICKS.fetch_add(1, Ordering::Relaxed);
             EVENTS.fetch_add(1, Ordering::Release);
             unsafe { PICS.lock().notify_end_of_interrupt(VECTOR_TIMER as u8) };
+            if from_user(frame) {
+                crate::sched::preempt(frame);
+            }
         }
         VECTOR_KEYBOARD => {
             let scancode = unsafe { Port::<u8>::new(0x60).read() };
             SCANCODES.push(scancode);
             EVENTS.fetch_add(1, Ordering::Release);
             unsafe { PICS.lock().notify_end_of_interrupt(VECTOR_KEYBOARD as u8) };
+            if from_user(frame) {
+                crate::sched::preempt(frame);
+            }
         }
-        v => unsafe { PICS.lock().notify_end_of_interrupt(v as u8) },
+        v @ 32..48 => unsafe { PICS.lock().notify_end_of_interrupt(v as u8) },
+        v => {
+            if from_user(frame) {
+                crate::sched::fault(frame, alloc::format!("used interrupt {v:#x}"));
+            }
+        }
     }
 }
 

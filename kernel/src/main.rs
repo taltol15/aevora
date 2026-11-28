@@ -12,10 +12,13 @@ extern crate alloc;
 mod arch;
 mod cap;
 mod console;
+mod elf;
 mod input;
 mod keyboard;
 mod memory;
+mod paging;
 mod qemu;
+mod sched;
 mod selftest;
 mod serial;
 mod services;
@@ -26,13 +29,13 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use limine::request::{
-    ExecutableFileRequest, FramebufferRequest, HhdmRequest, MemoryMapRequest, RequestsEndMarker, RequestsStartMarker,
-    StackSizeRequest,
+    ExecutableFileRequest, FramebufferRequest, HhdmRequest, MemoryMapRequest, ModuleRequest, RequestsEndMarker,
+    RequestsStartMarker, StackSizeRequest,
 };
 use limine::BaseRevision;
 use spin::Mutex;
 
-use cap::{Capability, CapSpace, Channel, Object, Rights};
+use cap::{Capability, CapSpace, Object, Rights};
 use console::color;
 use task::{Executor, Task};
 
@@ -57,6 +60,10 @@ static FRAMEBUFFER: FramebufferRequest = FramebufferRequest::new();
 #[used]
 #[link_section = ".limine_requests"]
 static EXECUTABLE: ExecutableFileRequest = ExecutableFileRequest::new();
+/// User programs, loaded by the bootloader next to the kernel (`/bin/*`).
+#[used]
+#[link_section = ".limine_requests"]
+static MODULES: ModuleRequest = ModuleRequest::new();
 #[used]
 #[link_section = ".limine_requests_end"]
 static REQUESTS_END: RequestsEndMarker = RequestsEndMarker::new();
@@ -72,6 +79,7 @@ extern "C" fn kmain() -> ! {
     let hhdm = HHDM.get_response().expect("no HHDM from bootloader").offset();
     let map = MEMORY_MAP.get_response().expect("no memory map from bootloader");
     memory::init(hhdm, map.entries());
+    paging::init();
     arch::init();
 
     if let Some(fb) = FRAMEBUFFER.get_response().and_then(|r| r.framebuffers().next()) {
@@ -91,6 +99,20 @@ extern "C" fn kmain() -> ! {
     let m = memory::stats();
     kcolor!(color::DIM, "memory: {} MiB usable, {} MiB heap\n", m.usable_bytes / (1024 * 1024), m.heap_size / (1024 * 1024));
 
+    if let Some(modules) = MODULES.get_response() {
+        for file in modules.modules() {
+            let path = file.path().to_str().unwrap_or("?");
+            // The bootloader keeps module memory mapped; the kernel never reclaims it.
+            let image = unsafe { core::slice::from_raw_parts(file.addr() as *const u8, file.size() as usize) };
+            sched::register_program(&sched::short_name(path), image);
+        }
+    }
+    let programs = sched::programs();
+    if !programs.is_empty() {
+        let names: alloc::vec::Vec<_> = programs.iter().map(|(n, _)| n.as_str()).collect();
+        kcolor!(color::DIM, "programs: {}\n", names.join(", "));
+    }
+
     let cmdline = EXECUTABLE.get_response().map(|r| r.file().string().to_bytes()).unwrap_or(b"");
     if cmdline.windows(15).any(|w| w == b"aevora.selftest") {
         SELFTEST_MODE.store(true, Ordering::Relaxed);
@@ -105,19 +127,14 @@ extern "C" fn kmain() -> ! {
 
 /// Start the system tasks. They share nothing but the capabilities wired here.
 fn start_system() -> ! {
-    let clock_requests = Channel::new("clock", 16);
-
-    let clock_caps = Arc::new(Mutex::new(CapSpace::new()));
-    let clock_in = clock_caps.lock().insert(Capability { object: Object::Channel(clock_requests.clone()), rights: Rights::READ });
-
     // The shell may write to the clock service and pass that right on, but not read its requests.
     let shell_caps = Arc::new(Mutex::new(CapSpace::new()));
     let clock_out = shell_caps
         .lock()
-        .insert(Capability { object: Object::Channel(clock_requests), rights: Rights::WRITE | Rights::DUPLICATE | Rights::TRANSFER });
+        .insert(Capability { object: Object::Channel(services::CLOCK.clone()), rights: Rights::WRITE | Rights::DUPLICATE | Rights::TRANSFER });
 
     let mut executor = Executor::new();
-    executor.add(Task::new("clock", clock_caps.clone(), services::clock_service(clock_caps, clock_in)));
+    executor.add(services::clock_task());
     executor.add(Task::new("statusbar", Arc::new(Mutex::new(CapSpace::new())), status_bar()));
     executor.add(Task::new("shell", shell_caps.clone(), shell::run(shell_caps, clock_out)));
     executor.run()

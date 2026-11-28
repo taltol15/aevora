@@ -7,14 +7,18 @@ use spin::Mutex;
 use crate::cap::{CapSpace, Handle, Rights};
 use crate::console::{self, color};
 use crate::keyboard::Key;
-use crate::{arch, input, kcolor, kprint, kprintln, memory, qemu, selftest, services, task};
+use crate::{arch, input, kcolor, kprint, kprintln, memory, qemu, sched, selftest, services, task};
 
 const HELP: &[(&str, &str)] = &[
     ("help", "this list"),
     ("about", "what Aevora Kernel is"),
     ("mem", "memory: heap and physical frames"),
     ("uptime", "time since boot (asks the clock service over IPC)"),
-    ("tasks", "running tasks"),
+    ("tasks", "kernel tasks"),
+    ("programs", "user programs on the boot disk"),
+    ("run <program>", "start a program in user mode (add & to not wait)"),
+    ("ps", "user processes"),
+    ("kill <pid>", "stop a process"),
     ("caps", "this shell's capabilities (handles and rights)"),
     ("grant <h> <rwdt>", "duplicate handle h with fewer rights, e.g. grant 1 w"),
     ("drop <h>", "close a handle"),
@@ -114,9 +118,9 @@ async fn execute(cmd: &str, caps: &Arc<Mutex<CapSpace>>, clock: Handle) {
             kprintln!("The bottom layer of Aevora OS, written from scratch in Rust.");
             kcolor!(color::DIM, "  boot      Limine (BIOS + UEFI), 64-bit higher-half kernel\n");
             kcolor!(color::DIM, "  security  capabilities: no global names, rights only narrow\n");
-            kcolor!(color::DIM, "  tasks     async cooperative tasks, each with its own capability space\n");
-            kcolor!(color::DIM, "  ipc       channels that carry bytes and capabilities\n");
-            kcolor!(color::DIM, "  next      user mode, preemption, virtio drivers, running Aevora apps\n");
+            kcolor!(color::DIM, "  tasks     async kernel tasks, each with its own capability space\n");
+            kcolor!(color::DIM, "  programs  ring 3 processes with their own page tables, preempted every 10 ms\n");
+            kcolor!(color::DIM, "  ipc       channels that carry bytes and capabilities, also from user mode\n");
         }
         "mem" => {
             let m = memory::stats();
@@ -133,6 +137,70 @@ async fn execute(cmd: &str, caps: &Arc<Mutex<CapSpace>>, clock: Handle) {
                 kprintln!("  #{:<3} {:<12} {:>8} polls  {} handles", t.id, t.name, t.polls, t.handles);
             }
         }
+        "programs" => {
+            let list = sched::programs();
+            if list.is_empty() {
+                kcolor!(color::DIM, "  no programs were loaded with the kernel\n");
+            }
+            for (name, size) in list {
+                kprintln!("  {name:<10} {:>6} bytes", size);
+            }
+        }
+        "run" => {
+            let Some(&name) = args.first() else {
+                kcolor!(color::WARN, "  usage: run <program> [&]\n");
+                return;
+            };
+            // `snoop` is the untrusted demo: it gets no capabilities at all.
+            let caps = if name == "snoop" { CapSpace::new() } else { sched::standard_caps() };
+            let pid = match sched::spawn(name, caps) {
+                Ok(pid) => pid,
+                Err(e) => {
+                    kcolor!(color::BAD, "  {name}: {e}\n");
+                    return;
+                }
+            };
+            kcolor!(color::DIM, "  started {name} as process {pid}\n");
+            if args.get(1) == Some(&"&") {
+                return;
+            }
+            // Wait up to 3 seconds, then leave it running in the background.
+            let deadline = arch::ticks() + 3 * arch::TIMER_HZ;
+            loop {
+                match sched::info(pid) {
+                    Some(p) if p.state.is_alive() => {}
+                    Some(p) => {
+                        kcolor!(color::DIM, "  process {pid} {}\n", p.state.label());
+                        return;
+                    }
+                    None => return,
+                }
+                if arch::ticks() > deadline {
+                    kcolor!(color::DIM, "  {name} keeps running in the background (ps, kill {pid})\n");
+                    return;
+                }
+                task::sleep_ms(20).await;
+            }
+        }
+        "ps" => {
+            let list = sched::list();
+            if list.is_empty() {
+                kcolor!(color::DIM, "  no processes. Try: run hello\n");
+                return;
+            }
+            kcolor!(color::DIM, "  pid  program        cpu  calls  pages handles  state\n");
+            for p in list {
+                kprintln!(
+                    "  {:<4} {:<10} {:>5}ms {:>6} {:>6} {:>7}  {}",
+                    p.pid, p.name, p.cpu_ticks * 1000 / arch::TIMER_HZ, p.syscalls, p.pages, p.handles, p.state.label()
+                );
+            }
+        }
+        "kill" => match args.first().and_then(|s| s.parse().ok()) {
+            Some(pid) if sched::kill(pid) => kprintln!("  killed process {pid}"),
+            Some(pid) => kcolor!(color::WARN, "  no running process {pid}\n"),
+            None => kcolor!(color::WARN, "  usage: kill <pid>\n"),
+        },
         "caps" => {
             kcolor!(color::DIM, "  handle  rights  object\n");
             for (h, c) in caps.lock().list() {

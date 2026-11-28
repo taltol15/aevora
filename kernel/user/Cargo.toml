@@ -1,0 +1,12 @@
+# User-mode programs for Aevora Kernel. Built separately from the kernel and
+# loaded by the bootloader as modules (see ../scripts/build-iso.sh).
+[workspace]
+resolver = "2"
+members = ["rt", "programs"]
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"

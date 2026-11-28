@@ -31,6 +31,11 @@ impl Rights {
     pub const TRANSFER: Rights = Rights(8);
     pub const ALL: Rights = Rights(15);
 
+    /// From the low four bits of a number (as passed by a system call).
+    pub const fn from_bits(bits: u64) -> Rights {
+        Rights((bits & 15) as u8)
+    }
+
     pub const fn contains(self, other: Rights) -> bool {
         self.0 & other.0 == other.0
     }
@@ -117,12 +122,15 @@ impl Channel {
 #[derive(Clone)]
 pub enum Object {
     Channel(Arc<Channel>),
+    /// The text console. Needed (with WRITE) to print anything.
+    Console,
 }
 
 impl Object {
     pub fn describe(&self) -> String {
         match self {
             Object::Channel(c) => alloc::format!("channel #{} \"{}\" ({} waiting)", c.id, c.name, c.pending()),
+            Object::Console => "console".into(),
         }
     }
 }
@@ -174,6 +182,10 @@ impl CapSpace {
         self.slots.remove(&h).map(|_| ()).ok_or(CapError::InvalidHandle)
     }
 
+    pub fn len(&self) -> usize {
+        self.slots.len()
+    }
+
     pub fn rights(&self, h: Handle) -> Option<Rights> {
         self.slots.get(&h).map(|c| c.rights)
     }
@@ -185,6 +197,20 @@ impl CapSpace {
     fn channel(&self, h: Handle, needed: Rights) -> Result<Arc<Channel>, CapError> {
         match &self.get(h, needed)?.object {
             Object::Channel(c) => Ok(c.clone()),
+            _ => Err(CapError::WrongType),
+        }
+    }
+
+    /// The channel behind a readable handle (to wait on it without receiving).
+    pub fn readable_channel(&self, h: Handle) -> Result<Arc<Channel>, CapError> {
+        self.channel(h, Rights::READ)
+    }
+
+    /// Check that `h` is the console with the WRITE right.
+    pub fn console(&self, h: Handle) -> Result<(), CapError> {
+        match &self.get(h, Rights::WRITE)?.object {
+            Object::Console => Ok(()),
+            _ => Err(CapError::WrongType),
         }
     }
 
