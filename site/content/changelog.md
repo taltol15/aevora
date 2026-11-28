@@ -4,6 +4,14 @@ description: What's new in each version of Aevora.
 ---
 # Changelog
 
+## 0.9 “Together”
+- **The kernel joins your Aevora ID.** Make a code in Aevora OS (Account → Link a device), type `cloud link <code>` in the kernel, and it becomes one of your devices. `cloud sync` moves files both ways, and they show up in the Files app on your other devices right away.
+- **The session stays private.** The kernel keeps it in a file no program can read.
+- **Real fonts.** The kernel now draws text with Inter and JetBrains Mono, smooth instead of blocky, and fits more in the terminal.
+- **Resizable windows.** Drag a window's corner. The terminal keeps its text, and the clock grows with its window.
+- Aevora Cloud has a files API, so devices that don't speak Aevora Sync can still reach your files.
+- 24 kernel self-tests on every change, on BIOS and UEFI.
+
 ## 0.8 “Windows”
 - **Windows and a mouse.** The kernel now has a desktop. The shell runs in a Terminal window, programs open their own windows, and you can move, focus and close them with the mouse. Two new programs show it off: a live **Clock** and **Sketch**, for drawing. Start them from the top bar.
 - **Each window is a permission.** A program can draw only in windows it was given, and its window disappears when it ends.

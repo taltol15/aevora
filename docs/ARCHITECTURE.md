@@ -56,6 +56,7 @@
                  ├─ /api/id     passkeys, link codes, devices
                  ├─ /api/vault  encrypted provider keys (write-only from browsers)
                  ├─ /api/ai     relay: session → vaulted key → provider
+                 ├─ /api/files  the same files over plain HTTP (for the Aevora Kernel)
                  └─ /api/sync   WebSocket, one live Y.Doc per user
 ```
 

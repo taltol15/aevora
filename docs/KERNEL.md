@@ -1,6 +1,6 @@
 # Aevora Kernel
 
-The bottom layer of Aevora OS: a small x86_64 kernel written from scratch in Rust (stable toolchain, `no_std`). It boots on real PC firmware (BIOS and UEFI) through the Limine bootloader. It runs programs in user mode, each in its own address space, schedules them preemptively, keeps files on a disk, talks to the network over TCP and TLS, shows programs in windows you move with the mouse, and reaches hardware through drivers that are ordinary services. Today it runs in QEMU, with a shell in a Terminal window and self-tests.
+The bottom layer of Aevora OS: a small x86_64 kernel written from scratch in Rust (stable toolchain, `no_std`). It boots on real PC firmware (BIOS and UEFI) through the Limine bootloader. It runs programs in user mode, each in its own address space, schedules them preemptively, keeps files on a disk, talks to the network over TCP and TLS, syncs files with your Aevora ID, shows programs in windows you move and resize with the mouse, and reaches hardware through drivers that are ordinary services. Today it runs in QEMU, with a shell in a Terminal window and self-tests.
 
 ![Aevora Kernel](screenshots/kernel.png)
 
@@ -36,6 +36,11 @@ AEVORA_UEFI=1 scripts/run.sh selftest   # same, booting through UEFI firmware
 | `ping <host>` | Four echo requests |
 | `host <name>` | Look a name up with DNS |
 | `fetch <url>` | Download a web page over TCP, `http://` or `https://` (TLS, certificate checked) |
+| `cloud link <code> [server]` | Link this machine to your Aevora ID with a one-time code from Aevora OS (Account → Link a device) |
+| `cloud status`, `cloud ls` | Who you're signed in as; the files in your account |
+| `cloud sync` | Two-way sync between the disk and the account's `/Kernel` folder |
+| `cloud get <path> [name]`, `cloud put <name> [path]` | Copy one file down or up |
+| `cloud unlink` | Sign this machine out |
 | `disk`, `disk read <s>`, `disk write <s> <text>` | The raw **disk service** (virtio-blk driver): size, or one 512-byte sector |
 | `mem` | Heap and physical memory use |
 | `uptime` | Asks the **clock service** over IPC, using a reply channel the shell creates and passes as a capability |
@@ -74,6 +79,7 @@ AEVORA_UEFI=1 scripts/run.sh selftest   # same, booting through UEFI firmware
           wm.rs      compositor + window service    mouse.rs  PS/2 mouse
           fs.rs      AevFS on the disk          net.rs  ARP, IPv4, ICMP, UDP, DHCP, DNS, TCP
           tls.rs     TLS 1.3/1.2 (rustls, no_std) over the kernel's TCP
+          cloud.rs   Aevora ID link + files sync     font.rs  Inter + JetBrains Mono (fontdue)
           virtio.rs  virtqueues, rng + blk + net    pci.rs  bus scan    rtc.rs  CMOS clock
           cap.rs     capabilities, rights, channels, transfer
           task.rs    executor: poll, lend the CPU to processes, else hlt
@@ -181,11 +187,29 @@ rustls's "unbuffered" API leaves all I/O to the caller, which fits a kernel: rus
 
 The self-test boots with a throwaway certificate authority made by `scripts/make-test-certs.sh`. That CA is a boot module of the **self-test ISO only**, never of the normal one. QEMU forwards three addresses to `scripts/test-https.py`, a TLS server that runs over stdin/stdout. `10.0.2.101` must work, `10.0.2.102` presents a certificate for another name and must be refused, and `10.0.2.103` is self-signed and must be refused.
 
+### Aevora Cloud
+
+The kernel is a device on your Aevora ID, like a laptop or a phone.
+
+1. In Aevora OS, open **Account → Link a device** and get a code.
+2. In the kernel: `cloud link ABCD-1234`. The kernel trades the code for a session of its own (`/api/id/link/claim`) and shows up in your device list as "Aevora Kernel".
+3. `cloud sync` copies files both ways between the disk and the account's `/Kernel` folder. Files only on one side are copied over. Files on both sides that differ go the way of the newer one. Deletions aren't synced yet, and only text files go up.
+
+The cloud's **files API** (`/api/files`) reads and writes the account's live sync document, the same one every device shares. A file the kernel uploads appears at once in the Files app of every signed-in device:
+
+![A note written in the kernel, open in Aevora OS](screenshots/kernel-cloud.png)
+
+**Where the session lives.** The token is kept on the disk in `.cloud`. Names starting with `.` are the kernel's own: the file service never lists, reads or changes them, so no program can read the token, even through its file handle. Linking to an `http://` server works, for a cloud on your own network, with a warning, since the token then travels unencrypted.
+
+The default server is the public Aevora Cloud; `cloud link <code> https://your-server` picks another. The self-test uses `scripts/test-cloud.py`, a stand-in that speaks just enough of the API, at `10.0.2.104` over QEMU's guestfwd.
+
 ### Windows
 
 The screen is composed in RAM: wallpaper, windows back to front, the top bar, the pointer. Only the changed area is copied to the framebuffer. The shell runs in the **Terminal** window, and the top bar has launchers for Clock and Sketch.
 
-- **Mouse:** click a window to bring it forward and give it the keyboard. Drag a title bar to move the window; the × closes a program's window.
+Text uses real fonts, rasterized with anti-aliasing by [fontdue](https://github.com/mooman219/fontdue) and cached per size: **Inter** for the interface and **JetBrains Mono** for the terminal. Both are compiled into the kernel; their licenses are in `kernel/fonts/`.
+
+- **Mouse:** click a window to bring it forward and give it the keyboard. Drag a title bar to move the window; the × closes a program's window. Drag the grip in the bottom-right corner to resize: the Terminal keeps its text, and programs get a `resize` event to redraw.
 - **A window is a capability.** A program sends `create W H title` to the **window service** (handle 5), along with a write handle to its own event channel. The answer carries a write handle to a new, private **draw channel**. Holding that handle is the only way to draw in that window. The program's keys and clicks come back on its event channel.
 - **Lifetime:** when a program ends, its handle to the draw channel goes away, and the window manager removes the window.
 
@@ -194,11 +218,12 @@ Drawing is lines of text, many per message (up to 4 KiB):
 ```
 clear RRGGBB
 rect X Y W H RRGGBB
-text X Y RRGGBB SCALE some text
+text X Y RRGGBB SCALE some text      (SCALE 1–6: 12 to 52 px)
+ctext CX Y RRGGBB SCALE some text    (centred on CX)
 title some title
 ```
 
-Events: `key <char>` (or `key enter`, `key backspace`, `key escape`…), `click X Y`, `drag X Y` (the mouse moving with the button down), `close`. In Rust, `aevora_rt::gui::Window` wraps all of this:
+Events: `key <char>` (or `key enter`, `key backspace`, `key escape`…), `click X Y`, `drag X Y` (the mouse moving with the button down), `resize W H`, `close`. In Rust, `aevora_rt::gui::Window` wraps all of this:
 
 ```rust
 let win = Window::create(320, 200, "Hello")?;
@@ -255,13 +280,15 @@ Add a `[[bin]]` entry for it in `kernel/user/programs/Cargo.toml` and its name t
 | network: DHCP, ping, TCP + HTTP | DHCP gives 10.0.2.15 via 10.0.2.2, the gateway answers ping, a page is fetched over TCP |
 | DNS answer parsing | An A record after a CNAME with name compression, NXDOMAIN, foreign answers ignored, truncated answers rejected |
 | TLS: https, wrong name, untrusted issuer | A page over TLS from a server signed by the test CA; a certificate for another name and a self-signed one are both refused |
+| HTTP responses | Content-Length, headers, chunked bodies, cut-off chunks and non-HTTP rejected |
+| Aevora Cloud: link, sync, unlink | A wrong code is refused; linking saves a session no program can read; sync sends the kernel's file up and brings the web's file down; a second sync has nothing to do; unlink forgets the session |
 | mouse packets | Sync bit, three-byte packets, negative movement, buttons |
-| windows: draw, click, move, close | `sketch` draws through its window capability, a click reaches it and it draws there, dragging the title bar moves the window, closing it ends the program, and killing `clock` removes its window |
+| windows: draw, click, move, resize, close | `sketch` draws through its window capability, a click reaches it and it draws there, dragging the title bar moves the window, resizing keeps the drawing and the program repaints, closing it ends the program, and killing `clock` removes its window |
 
 ## What's next
 
-1. **Aevora Cloud from the kernel:** sign in with Aevora ID and sync files over TLS.
+1. **Live sync:** speak Aevora Sync (Yjs over WebSocket) so edits flow without `cloud sync`, and deletions too.
 2. **Interrupt-driven drivers**, a block cache, and directories in AevFS.
-3. **More for windows:** fonts with real glyph shapes, resizing, and a file manager.
+3. **More programs:** a file manager and a text editor in windows.
 4. **SMP:** use every CPU core.
 5. **Aevora on Aevora:** run the OS shell on the kernel, with the same Core API the web version uses.

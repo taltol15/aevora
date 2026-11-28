@@ -239,7 +239,8 @@ const shots = [
   ["account.webp", "Aevora ID: link a device with a one-time code."],
   ["phone-habits.webp", "Habits on a phone, synced from the laptop."],
   ["phone-apps.webp", "All your apps on a phone."],
-  ["kernel.webp", "Aevora Kernel: written in Rust, booting on real PC firmware."],
+  ["kernel.webp", "Aevora Kernel: written in Rust, with windows, real fonts and a mouse."],
+  ["kernel-cloud.webp", "A note written in the kernel, synced to Aevora OS in the browser."],
 ];
 write("/screenshots/", layout({
   title: "Screenshots", description: "Aevora on the desktop, on a phone, and on bare metal.", path: "/screenshots/", wide: true,
