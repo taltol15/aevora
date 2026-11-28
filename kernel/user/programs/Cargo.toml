@@ -28,6 +28,11 @@ test = false
 bench = false
 
 [[bin]]
+name = "files"
+test = false
+bench = false
+
+[[bin]]
 name = "snoop"
 test = false
 bench = false

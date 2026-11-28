@@ -12,6 +12,12 @@ pub static CLOCK: Lazy<Arc<Channel>> = Lazy::new(|| Channel::new("clock", 32));
 
 /// The entropy driver's request channel. Request: the number of bytes, as text.
 pub static RANDOM: Lazy<Arc<Channel>> = Lazy::new(|| Channel::new("random", 32));
+/// The file service, full access. Replies start with a status byte: 0 = ok, 1 = error.
+/// Requests: `list`, `read <name>`, `write <name>\n<bytes>`, `delete <name>`, `df`.
+pub static FILES: Lazy<Arc<Channel>> = Lazy::new(|| Channel::new("files", 32));
+/// The same file service, read-only: `list`, `read`, `df`. Programs get this one.
+pub static FILES_RO: Lazy<Arc<Channel>> = Lazy::new(|| Channel::new("files (read-only)", 32));
+
 /// The disk driver's request channel. Requests: `info`, `read <sector>`, `write <sector> <text>`.
 pub static DISK: Lazy<Arc<Channel>> = Lazy::new(|| Channel::new("disk", 32));
 
@@ -48,6 +54,48 @@ pub fn random_task() -> Task {
             Err(_) => alloc::vec::Vec::new(),
         }
     })
+}
+
+fn file_request(req: &[u8], writable: bool) -> alloc::vec::Vec<u8> {
+    use crate::fs;
+    let (head, body) = match req.iter().position(|&b| b == b'\n') {
+        Some(i) => (&req[..i], &req[i + 1..]),
+        None => (req, &[][..]),
+    };
+    let head = core::str::from_utf8(head).unwrap_or("");
+    let (cmd, name) = head.split_once(' ').unwrap_or((head, ""));
+    let result: Result<alloc::vec::Vec<u8>, alloc::string::String> = match cmd {
+        "list" => fs::list().map_err(|e| format!("{e}")).map(|files| {
+            let mut out = alloc::string::String::new();
+            for f in files {
+                out += &format!("{}\t{}\t{}\n", f.name, f.size, f.modified);
+            }
+            out.into_bytes()
+        }),
+        "read" => fs::read(name).map_err(|e| format!("{e}")),
+        "df" => fs::usage().map(|(free, total)| format!("{free} {total}").into_bytes()).map_err(|e| format!("{e}")),
+        "write" | "delete" if !writable => Err("this handle is read-only".into()),
+        "write" => fs::write(name, body).map(|_| b"ok".to_vec()).map_err(|e| format!("{e}")),
+        "delete" => fs::delete(name).map(|_| b"ok".to_vec()).map_err(|e| format!("{e}")),
+        _ => Err("requests: list, read <name>, write <name>\\n<data>, delete <name>, df".into()),
+    };
+    let (status, payload) = match result {
+        Ok(p) => (0u8, p),
+        Err(e) => (1u8, e.into_bytes()),
+    };
+    let mut out = alloc::vec![status];
+    out.extend_from_slice(&payload);
+    out
+}
+
+/// The file service with full access (for the shell).
+pub fn files_task() -> Task {
+    serve("files", &FILES, |req| file_request(req, true))
+}
+
+/// The read-only file service (what programs get).
+pub fn files_ro_task() -> Task {
+    serve("files-ro", &FILES_RO, |req| file_request(req, false))
 }
 
 /// The disk service: wraps the virtio-blk driver.

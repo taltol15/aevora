@@ -25,7 +25,11 @@ const HELP: &[(&str, &str)] = &[
     ("date", "date and time from the real-time clock"),
     ("lspci", "devices on the PCI bus"),
     ("random [n]", "n random bytes from the entropy driver"),
-    ("disk [read|write <s> <text>]", "the virtio disk: info, or one sector"),
+    ("ls", "files on the disk (AevFS)"),
+    ("cat <file>", "show a file"),
+    ("write <file> <text>", "create or replace a file"),
+    ("rm <file>", "delete a file"),
+    ("disk [read|write <s> <text>]", "the raw disk: info, or one sector"),
     ("selftest", "run the kernel self-tests"),
     ("echo <text>", "print text"),
     ("clear", "clear the screen"),
@@ -44,6 +48,7 @@ pub struct Services {
     pub clock: Handle,
     pub random: Handle,
     pub disk: Handle,
+    pub files: Handle,
 }
 
 pub async fn run(caps: Arc<Mutex<CapSpace>>, svc: Services) {
@@ -207,6 +212,55 @@ async fn execute(cmd: &str, caps: &Arc<Mutex<CapSpace>>, svc: Services) {
                 }
             } else {
                 kprintln!("  {}", String::from_utf8_lossy(&a));
+            }
+        }
+        "ls" | "cat" | "write" | "rm" => {
+            let request: Vec<u8> = match (name, args.first()) {
+                ("ls", _) => b"list".to_vec(),
+                ("cat", Some(f)) => alloc::format!("read {f}").into_bytes(),
+                ("rm", Some(f)) => alloc::format!("delete {f}").into_bytes(),
+                ("write", Some(f)) => {
+                    let mut r = alloc::format!("write {f}\n").into_bytes();
+                    r.extend_from_slice(args[1..].join(" ").as_bytes());
+                    r.push(b'\n');
+                    r
+                }
+                _ => {
+                    kcolor!(color::WARN, "  usage: {name} <file>{}\n", if name == "write" { " <text>" } else { "" });
+                    return;
+                }
+            };
+            let Some(reply) = ask(caps, svc.files, &request).await else { return };
+            let (status, body) = reply.split_first().unwrap_or((&1, &[]));
+            if *status != 0 {
+                kcolor!(color::BAD, "  {}\n", String::from_utf8_lossy(body));
+                return;
+            }
+            match name {
+                "ls" => {
+                    let text = String::from_utf8_lossy(body);
+                    if text.is_empty() {
+                        kcolor!(color::DIM, "  no files\n");
+                    }
+                    for line in text.lines() {
+                        let mut f = line.split('\t');
+                        let (n, size, t) = (f.next().unwrap_or(""), f.next().unwrap_or("0"), f.next().and_then(|t| t.parse().ok()).unwrap_or(0));
+                        let d = crate::rtc::DateTime::from_unix(t);
+                        kprintln!("  {n:<24} {size:>6} bytes  {:04}-{:02}-{:02} {:02}:{:02}", d.year, d.month, d.day, d.hour, d.minute);
+                    }
+                    if let Some(df) = ask(caps, svc.files, b"df").await {
+                        let df = String::from_utf8_lossy(&df[1..]).into_owned();
+                        let mut p = df.split(' ');
+                        kcolor!(color::DIM, "  {} KiB free of {} KiB\n", p.next().unwrap_or("?"), p.next().unwrap_or("?"));
+                    }
+                }
+                "cat" => {
+                    let text = String::from_utf8_lossy(body);
+                    for line in text.lines() {
+                        kprintln!("  {line}");
+                    }
+                }
+                _ => kcolor!(color::DIM, "  done\n"),
             }
         }
         "programs" => {

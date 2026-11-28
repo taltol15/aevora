@@ -15,6 +15,8 @@ pub mod handles {
     pub const CLOCK: u32 = 2;
     /// The entropy service (random bytes from a hardware driver), if given.
     pub const RANDOM: u32 = 3;
+    /// The file service, read-only, if given.
+    pub const FILES: u32 = 4;
 }
 
 pub mod rights {

@@ -294,16 +294,67 @@ fn entropy_driver() -> TestResult {
 
 fn block_driver() -> TestResult {
     let info = crate::virtio::disk_info().ok_or("no virtio disk")?;
-    check!(info.sectors == 2048, "disk has {} sectors, expected 2048 (1 MiB)", info.sectors);
+    check!(info.sectors == 8192, "disk has {} sectors, expected 8192 (4 MiB)", info.sectors);
     let mut s0 = [0u8; 512];
     crate::virtio::read_sectors(0, &mut s0).map_err(|e| format!("read: {e}"))?;
-    check!(s0.starts_with(b"AEVORA-DISK v1"), "sector 0 has the disk label");
+    check!(s0.starts_with(b"AEVORAFS"), "the blank disk was formatted at boot");
+    // The last sectors are left to raw use.
+    let tail = info.sectors - crate::fs::RESERVED_TAIL_SECTORS;
     let pattern: Vec<u8> = (0..1024u32).map(|i| (i * 7 + 3) as u8).collect();
-    crate::virtio::write_sectors(1, &pattern).map_err(|e| format!("write: {e}"))?;
+    crate::virtio::write_sectors(tail, &pattern).map_err(|e| format!("write: {e}"))?;
     let mut back = [0u8; 1024];
-    crate::virtio::read_sectors(1, &mut back).map_err(|e| format!("read back: {e}"))?;
+    crate::virtio::read_sectors(tail, &mut back).map_err(|e| format!("read back: {e}"))?;
     check!(back[..] == pattern[..], "two sectors written and read back");
-    check!(crate::virtio::read_sectors(2048, &mut s0) == Err(crate::virtio::Error::OutOfRange), "reads past the end are refused");
+    check!(crate::virtio::read_sectors(info.sectors, &mut s0) == Err(crate::virtio::Error::OutOfRange), "reads past the end are refused");
+    Ok(())
+}
+
+fn file_system() -> TestResult {
+    use crate::fs;
+    let e = |e: fs::Error| format!("{e}");
+    let (free0, total) = fs::usage().map_err(e)?;
+    check!(total > 3000, "file data area is {total} KiB");
+    check!(fs::read("welcome.txt").map_err(e)?.starts_with(b"Welcome to AevFS"), "welcome.txt was written at format time");
+
+    // Three blocks' worth, read back exactly.
+    let big: Vec<u8> = (0..10_000u32).map(|i| (i % 251) as u8).collect();
+    fs::write("test.bin", &big).map_err(e)?;
+    check!(fs::read("test.bin").map_err(e)? == big, "10 000 bytes read back");
+    check!(fs::usage().map_err(e)?.0 == free0 - 12, "three blocks in use");
+    // Replace with something smaller: old blocks are freed.
+    fs::write("test.bin", b"small").map_err(e)?;
+    check!(fs::read("test.bin").map_err(e)? == b"small", "file replaced");
+    check!(fs::usage().map_err(e)?.0 == free0 - 4, "old blocks given back");
+    check!(fs::list().map_err(e)?.iter().any(|f| f.name == "test.bin" && f.size == 5), "listed with its size");
+
+    // Everything is on the disk, not just in memory.
+    fs::remount().map_err(e)?;
+    check!(fs::read("test.bin").map_err(e)? == b"small", "survives a remount");
+
+    // Rules.
+    check!(fs::write("../etc", b"x") == Err(fs::Error::BadName), "path tricks refused");
+    check!(fs::write("", b"x") == Err(fs::Error::BadName), "empty name refused");
+    check!(fs::write("huge", &alloc::vec![0; fs::MAX_FILE + 1]) == Err(fs::Error::TooBig), "too big refused");
+    check!(fs::read("nope") == Err(fs::Error::NotFound), "missing file reported");
+    fs::delete("test.bin").map_err(e)?;
+    check!(fs::read("test.bin") == Err(fs::Error::NotFound) && fs::usage().map_err(e)?.0 == free0, "deleted, space back");
+    Ok(())
+}
+
+fn files_from_user_mode() -> TestResult {
+    let pid = start("files", sched::standard_caps())?;
+    let mut ex = Executor::new();
+    ex.add(services::files_ro_task());
+    let deadline = arch::ticks() + 200;
+    while sched::info(pid).is_some_and(|p| p.state.is_alive()) && arch::ticks() < deadline {
+        ex.run_until_done(1);
+    }
+    let p = finished(pid);
+    let out = String::from_utf8_lossy(&p.output);
+    check!(matches!(p.state, State::Exited(0)), "files ended with: {} {out:?}", p.state.label());
+    check!(out.contains("welcome.txt") && out.contains("Welcome to AevFS"), "a program listed and read files: {out:?}");
+    check!(out.contains("writing refused: this handle is read-only"), "its read-only handle can't change files");
+    check!(crate::fs::read("hacked.txt").is_err(), "nothing was written");
     Ok(())
 }
 
@@ -323,6 +374,8 @@ const TESTS: &[(&str, fn() -> TestResult)] = &[
     ("real-time clock", real_time_clock),
     ("virtio entropy driver", entropy_driver),
     ("virtio block driver", block_driver),
+    ("file system (AevFS)", file_system),
+    ("files from user mode, read-only", files_from_user_mode),
 ];
 
 /// Run every test, print one line each. Returns (passed, failed).

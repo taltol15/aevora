@@ -171,7 +171,8 @@ pub fn programs() -> Vec<(String, usize)> {
 }
 
 /// The handles a normal program starts with: 1 = console (write),
-/// 2 = the clock service, 3 = the entropy service (write, transfer, duplicate).
+/// 2 = the clock service, 3 = the entropy service, 4 = the files, read-only
+/// (write, transfer, duplicate on each service channel).
 pub fn standard_caps() -> CapSpace {
     let mut caps = CapSpace::new();
     caps.insert(Capability { object: Object::Console, rights: Rights::WRITE });
@@ -181,6 +182,10 @@ pub fn standard_caps() -> CapSpace {
     });
     caps.insert(Capability {
         object: Object::Channel(services::RANDOM.clone()),
+        rights: Rights::WRITE | Rights::TRANSFER | Rights::DUPLICATE,
+    });
+    caps.insert(Capability {
+        object: Object::Channel(services::FILES_RO.clone()),
         rights: Rights::WRITE | Rights::TRANSFER | Rights::DUPLICATE,
     });
     caps

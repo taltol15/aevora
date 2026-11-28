@@ -13,6 +13,7 @@ mod arch;
 mod cap;
 mod console;
 mod elf;
+mod fs;
 mod input;
 mod keyboard;
 mod memory;
@@ -113,6 +114,10 @@ extern "C" fn kmain() -> ! {
         }
     }
     kcolor!(color::DIM, "pci: {} devices · drivers: {}\n", pci::devices().len(), if drivers.is_empty() { "none".into() } else { drivers.join(", ") });
+    match fs::mount() {
+        Ok(m) => kcolor!(color::DIM, "fs: {}{} files, {} KiB free\n", if m.formatted { "formatted a blank disk · " } else { "" }, m.files, m.free_kib),
+        Err(e) => kcolor!(color::DIM, "fs: {e}\n"),
+    }
     let programs = sched::programs();
     if !programs.is_empty() {
         let names: alloc::vec::Vec<_> = programs.iter().map(|(n, _)| n.as_str()).collect();
@@ -142,6 +147,7 @@ fn start_system() -> ! {
             clock: s.insert(Capability { object: Object::Channel(services::CLOCK.clone()), rights: client }),
             random: s.insert(Capability { object: Object::Channel(services::RANDOM.clone()), rights: client }),
             disk: s.insert(Capability { object: Object::Channel(services::DISK.clone()), rights: client }),
+            files: s.insert(Capability { object: Object::Channel(services::FILES.clone()), rights: client }),
         }
     };
 
@@ -149,6 +155,8 @@ fn start_system() -> ! {
     executor.add(services::clock_task());
     executor.add(services::random_task());
     executor.add(services::disk_task());
+    executor.add(services::files_task());
+    executor.add(services::files_ro_task());
     executor.add(Task::new("statusbar", Arc::new(Mutex::new(CapSpace::new())), status_bar()));
     executor.add(Task::new("shell", shell_caps.clone(), shell::run(shell_caps, handles)));
     executor.run()
