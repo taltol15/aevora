@@ -29,7 +29,7 @@ const HELP: &[(&str, &str)] = &[
     ("cat <file>", "show a file"),
     ("write <file> <text>", "create or replace a file"),
     ("rm <file>", "delete a file"),
-    ("cloud …", "Aevora Cloud: link <code>, status, ls, get, put, sync, unlink"),
+    ("cloud …", "Aevora Cloud: link <code>, status, live on|off, ls, get, put, sync, unlink"),
     ("disk [read|write <s> <text>]", "the raw disk: info, or one sector"),
     ("net", "network card and address"),
     ("ping <host>", "send 4 echo requests"),

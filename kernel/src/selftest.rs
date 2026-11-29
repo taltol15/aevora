@@ -445,6 +445,28 @@ fn cloud() -> TestResult {
     let again = crate::task::block_on(cloud::sync(), 3000).ok_or("sync timed out")?.map_err(|e| format!("{e}"))?;
     check!(again.uploaded.is_empty() && again.downloaded.is_empty(), "a second sync has nothing to do");
 
+    // Live: a connection that stays open, changes both ways without `sync`.
+    let mut ex = Executor::new();
+    ex.add(Task::new("cloud-live", Arc::new(Mutex::new(CapSpace::new())), cloud::live_task()));
+    let pump = |ex: &mut Executor, ticks: u64, done: &dyn Fn() -> bool| {
+        let deadline = arch::ticks() + ticks;
+        while !done() && arch::ticks() < deadline {
+            ex.run_until_done(1);
+        }
+    };
+    pump(&mut ex, 600, &|| cloud::live_status().starts_with("connected"));
+    check!(cloud::live_status().starts_with("connected"), "live sync connected: {}", cloud::live_status());
+    fs::write("live.txt", b"typed in the kernel").map_err(|e| format!("{e}"))?;
+    pump(&mut ex, 400, &|| fs::read("echo-live.txt").is_ok());
+    check!(fs::read("echo-live.txt").ok().as_deref() == Some(&b"TYPED IN THE KERNEL"[..]), "a local write went up, and the cloud's answer came down by itself");
+    fs::delete("live.txt").map_err(|e| format!("{e}"))?;
+    pump(&mut ex, 400, &|| fs::read("echo-live.txt").is_err());
+    check!(fs::read("echo-live.txt").is_err(), "deletions travel too");
+    cloud::set_live(false).map_err(|e| format!("{e}"))?;
+    pump(&mut ex, 200, &|| !cloud::live_status().starts_with("connected"));
+    check!(cloud::live_status().starts_with("off"), "live sync can be turned off: {}", cloud::live_status());
+    drop(ex);
+
     run(alloc::boxed::Box::pin(async { cloud::unlink().await.map(|_| String::new()) }))?;
     check!(fs::read(".cloud").is_err(), "unlink forgets the session");
     for f in ["from-kernel.txt", "from-the-web.txt", "welcome.txt"] {
@@ -549,7 +571,7 @@ const TESTS: &[(&str, fn() -> TestResult)] = &[
     ("TLS: https, wrong name, untrusted issuer", tls),
     ("HTTP responses", http_parsing),
     ("WebSocket handshake and frames", websocket_codec),
-    ("Aevora Cloud: link, sync, unlink", cloud),
+    ("Aevora Cloud: link, sync, live sync, unlink", cloud),
     ("mouse packets", mouse_packets),
     ("windows: draw, click, move, close", windows),
 ];

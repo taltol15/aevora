@@ -15,6 +15,7 @@ use core::fmt;
 
 use serde_json::Value;
 
+use crate::ws::{Message, WebSocket};
 use crate::{fs, net};
 
 /// The public Aevora Cloud; `cloud link <code> <url>` picks another.
@@ -61,6 +62,7 @@ struct Session {
     server: String,
     token: String,
     name: String,
+    live: bool,
 }
 
 fn session() -> Result<Session, Error> {
@@ -68,10 +70,17 @@ fn session() -> Result<Session, Error> {
     let text = String::from_utf8(raw).map_err(|_| Error::NotLinked)?;
     let mut lines = text.lines();
     let (server, token, name) = (lines.next(), lines.next(), lines.next().unwrap_or(""));
+    let live = lines.next() != Some("live=off");
     match (server, token) {
-        (Some(s), Some(t)) if !s.is_empty() && !t.is_empty() => Ok(Session { server: s.into(), token: t.into(), name: name.into() }),
+        (Some(s), Some(t)) if !s.is_empty() && !t.is_empty() => Ok(Session { server: s.into(), token: t.into(), name: name.into(), live }),
         _ => Err(Error::NotLinked),
     }
+}
+
+fn save_session(s: &Session) -> Result<(), Error> {
+    let live = if s.live { "live=on" } else { "live=off" };
+    fs::write(SESSION_FILE, format!("{}\n{}\n{}\n{live}\n", s.server, s.token, s.name).as_bytes())?;
+    Ok(())
 }
 
 /// The error message in a JSON answer, or the status text.
@@ -114,7 +123,7 @@ pub async fn link(code: &str, server: Option<&str>) -> Result<String, Error> {
     if token.contains(['\r', '\n']) || name.contains(['\r', '\n']) {
         return Err(Error::BadAnswer);
     }
-    fs::write(SESSION_FILE, format!("{server}\n{token}\n{name}\n").as_bytes())?;
+    save_session(&Session { server: server.into(), token: token.into(), name: name.into(), live: true })?;
     Ok(name.into())
 }
 
@@ -132,7 +141,7 @@ pub async fn status() -> Result<String, Error> {
     let v = json(&call(&s, "GET", "/api/id/me", &[], "application/json").await?)?;
     let name = v.pointer("/user/name").and_then(Value::as_str).unwrap_or(&s.name);
     let devices = v.get("devices").and_then(Value::as_array).map_or(0, |d| d.len());
-    Ok(format!("signed in as {name} on {} ({devices} devices on this account)", s.server))
+    Ok(format!("signed in as {name} on {} ({devices} devices on this account)\nlive sync: {}", s.server, live_status()))
 }
 
 pub struct RemoteFile {
@@ -242,6 +251,205 @@ pub async fn sync() -> Result<SyncReport, Error> {
         report.downloaded.push(name.to_string());
     }
     Ok(report)
+}
+
+// ── Live sync ──────────────────────────────────────────────────────────────
+
+static LIVE_STATUS: spin::Mutex<String> = spin::Mutex::new(String::new());
+
+fn set_status(s: &str) {
+    *LIVE_STATUS.lock() = s.into();
+}
+
+/// What live sync is doing, for `cloud status`.
+pub fn live_status() -> String {
+    match session() {
+        Err(_) => "off (not linked)".into(),
+        Ok(s) if !s.live => "off (cloud live on to start)".into(),
+        Ok(_) => {
+            let st = LIVE_STATUS.lock().clone();
+            if st.is_empty() { "starting".into() } else { st }
+        }
+    }
+}
+
+/// Turn live sync on or off (remembered on the disk).
+pub fn set_live(on: bool) -> Result<(), Error> {
+    let mut s = session()?;
+    s.live = on;
+    save_session(&s)
+}
+
+fn local_name(path: &str) -> Option<&str> {
+    let name = path.strip_prefix(FOLDER)?.strip_prefix('/')?;
+    (fs::valid_name(name) && !fs::is_private(name)).then_some(name)
+}
+
+async fn sleep(ms: u64) {
+    crate::task::sleep_ms(ms).await;
+}
+
+fn put_message(name: &str, content: &str) -> String {
+    serde_json::json!({ "type": "put", "path": format!("{FOLDER}/{name}"), "content": content }).to_string()
+}
+
+/// Merge the cloud's snapshot with the disk: files on one side only are
+/// copied over; files on both that differ go the way of the newer one.
+async fn reconcile(ws: &mut WebSocket, snapshot: &Value) -> Result<(usize, usize), net::Error> {
+    let (mut up, mut down) = (0, 0);
+    let remote: Vec<(&str, &str, u64)> = snapshot
+        .get("files")
+        .and_then(Value::as_array)
+        .map(|files| {
+            files
+                .iter()
+                .filter_map(|f| {
+                    let name = local_name(f.get("path")?.as_str()?)?;
+                    Some((name, f.get("content")?.as_str()?, f.get("modified").and_then(Value::as_u64).unwrap_or(0)))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let local = fs::list().unwrap_or_default();
+    for (name, content, modified) in &remote {
+        match local.iter().find(|f| f.name == *name) {
+            None => {
+                let _ = fs::write_from_sync(name, content.as_bytes());
+                down += 1;
+            }
+            Some(f) => {
+                let mine = fs::read(name).unwrap_or_default();
+                if mine == content.as_bytes() {
+                    continue;
+                }
+                if f.modified * 1000 > *modified {
+                    if let Ok(text) = core::str::from_utf8(&mine) {
+                        ws.send_text(&put_message(name, text)).await?;
+                        up += 1;
+                    }
+                } else {
+                    let _ = fs::write_from_sync(name, content.as_bytes());
+                    down += 1;
+                }
+            }
+        }
+    }
+    for f in &local {
+        if remote.iter().any(|(n, _, _)| *n == f.name) {
+            continue;
+        }
+        if let Ok(data) = fs::read(&f.name) {
+            if let Ok(text) = core::str::from_utf8(&data) {
+                ws.send_text(&put_message(&f.name, text)).await?;
+                up += 1;
+            }
+        }
+    }
+    Ok((up, down))
+}
+
+/// One live connection, until it ends. Returns why it ended.
+async fn live_session(s: &Session) -> String {
+    let base = s.server.replacen("https://", "wss://", 1).replacen("http://", "ws://", 1);
+    let url = format!("{base}/api/files/live?folder={}", net::url_encode(FOLDER));
+    let auth = format!("Bearer {}", s.token);
+    set_status("connecting");
+    let mut ws = match WebSocket::connect(&url, &[("Authorization", &auth)]).await {
+        Ok(ws) => ws,
+        Err(e) => return format!("{e}"),
+    };
+    // Changes made before the snapshot are covered by the merge.
+    fs::take_changes();
+    let snapshot = match ws.recv(10_000).await {
+        Ok(Message::Text(t)) => serde_json::from_str::<Value>(&t).unwrap_or(Value::Null),
+        _ => {
+            ws.close().await;
+            return "no snapshot from the cloud".into();
+        }
+    };
+    match reconcile(&mut ws, &snapshot).await {
+        Ok((up, down)) => {
+            if up + down > 0 {
+                crate::serial_println!("cloud: live sync connected ({up} up, {down} down)");
+            }
+        }
+        Err(e) => return format!("{e}"),
+    }
+    set_status("connected: changes flow both ways as they happen");
+    loop {
+        // Ours → cloud.
+        for c in fs::take_changes() {
+            let msg = if c.deleted {
+                serde_json::json!({ "type": "delete", "path": format!("{FOLDER}/{}", c.name) }).to_string()
+            } else {
+                match fs::read(&c.name).ok().and_then(|d| String::from_utf8(d).ok()) {
+                    Some(text) => put_message(&c.name, &text),
+                    None => continue, // not text: stays local
+                }
+            };
+            if let Err(e) = ws.send_text(&msg).await {
+                return format!("{e}");
+            }
+        }
+        // Cloud → ours.
+        match ws.recv(200).await {
+            Ok(Message::Text(t)) => {
+                let Ok(v) = serde_json::from_str::<Value>(&t) else { continue };
+                let name = v.get("path").and_then(Value::as_str).and_then(local_name);
+                match (v.get("type").and_then(Value::as_str), name) {
+                    (Some("put"), Some(name)) => {
+                        if let Some(content) = v.get("content").and_then(Value::as_str) {
+                            let _ = fs::write_from_sync(name, content.as_bytes());
+                        }
+                    }
+                    (Some("delete"), Some(name)) => {
+                        let _ = fs::delete_from_sync(name);
+                    }
+                    (Some("error"), _) => crate::serial_println!("cloud: {}", v.get("error").and_then(Value::as_str).unwrap_or("?")),
+                    _ => {}
+                }
+            }
+            Ok(Message::Binary(_)) => {}
+            Ok(Message::Close) => return "the cloud closed the connection".into(),
+            Err(net::Error::NoAnswer) => {}
+            Err(e) => return format!("{e}"),
+        }
+        // Stop if live sync was turned off or the machine was unlinked.
+        match session() {
+            Ok(now) if now.live && now.token == s.token => {}
+            _ => {
+                ws.close().await;
+                return "stopped".into();
+            }
+        }
+    }
+}
+
+/// The live sync task: keeps a connection open while linked and turned on,
+/// and reconnects (waiting longer each time, up to a minute) when it drops.
+pub async fn live_task() {
+    let mut backoff = 2_000;
+    loop {
+        let s = match session() {
+            Ok(s) if s.live && crate::net::config().is_some() => s,
+            _ => {
+                sleep(1000).await;
+                continue;
+            }
+        };
+        let why = live_session(&s).await;
+        // A connection that worked starts the waiting over.
+        if LIVE_STATUS.lock().starts_with("connected") {
+            backoff = 2_000;
+        }
+        if why == "stopped" {
+            set_status("");
+            continue;
+        }
+        set_status(&format!("offline ({why}); retrying in {} s", backoff / 1000));
+        sleep(backoff).await;
+        backoff = (backoff * 2).min(60_000);
+    }
 }
 
 /// The server this machine is linked to, if any.

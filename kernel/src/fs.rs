@@ -344,12 +344,52 @@ pub fn read(name: &str) -> Result<Vec<u8>, Error> {
 }
 
 pub fn write(name: &str, data: &[u8]) -> Result<(), Error> {
+    write_from_sync(name, data)?;
+    note_change(name, false);
+    Ok(())
+}
+
+pub fn delete(name: &str) -> Result<(), Error> {
+    delete_from_sync(name)?;
+    note_change(name, true);
+    Ok(())
+}
+
+/// A write that came from the cloud: not logged, so it isn't sent back.
+pub fn write_from_sync(name: &str, data: &[u8]) -> Result<(), Error> {
     let t = now();
     with(|fs| fs.write(name, data, t))
 }
 
-pub fn delete(name: &str) -> Result<(), Error> {
+pub fn delete_from_sync(name: &str) -> Result<(), Error> {
     with(|fs| fs.delete(name))
+}
+
+/// A local change, for live sync.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub name: String,
+    pub deleted: bool,
+}
+
+/// Recent local changes, newest last, one per file.
+static CHANGES: Mutex<Vec<Change>> = Mutex::new(Vec::new());
+
+fn note_change(name: &str, deleted: bool) {
+    if is_private(name) {
+        return;
+    }
+    let mut c = CHANGES.lock();
+    c.retain(|x| x.name != name);
+    if c.len() >= 256 {
+        c.remove(0);
+    }
+    c.push(Change { name: name.into(), deleted });
+}
+
+/// Take the changes made since the last call.
+pub fn take_changes() -> Vec<Change> {
+    core::mem::take(&mut *CHANGES.lock())
 }
 
 /// (free KiB, total KiB of file data)

@@ -5,8 +5,11 @@ connection on stdin/stdout. It keeps state in a JSON file between
 connections and speaks just enough of the real API: link codes, /me, logout
 and the files API. Usage: test-cloud.py <state.json>
 """
+import base64
+import hashlib
 import json
 import os
+import struct
 import sys
 import time
 from urllib.parse import parse_qs, unquote, urlparse
@@ -60,6 +63,79 @@ def reply(status, body, content_type="application/json", chunked=False):
     os.write(1, out)
 
 
+# ── Live files over a WebSocket ──────────────────────────────────────────
+# Like the real cloud: a snapshot of /Kernel, then puts and deletes. To let
+# the self-test see both directions, every file the kernel puts comes back
+# as "echo-<name>", and deleting it deletes the echo.
+
+def ws_send(text):
+    data = text.encode()
+    head = bytes([0x81])
+    if len(data) < 126:
+        head += bytes([len(data)])
+    elif len(data) < 65536:
+        head += bytes([126]) + struct.pack(">H", len(data))
+    else:
+        head += bytes([127]) + struct.pack(">Q", len(data))
+    os.write(1, head + data)
+
+
+def ws_frames():
+    buf = b""
+    while True:
+        while True:
+            if len(buf) >= 2:
+                op, ln = buf[0] & 0x0F, buf[1] & 0x7F
+                p = 2
+                if ln == 126 and len(buf) >= 4:
+                    ln, p = struct.unpack(">H", buf[2:4])[0], 4
+                elif ln == 127 and len(buf) >= 10:
+                    ln, p = struct.unpack(">Q", buf[2:10])[0], 10
+                if buf[1] & 0x80 and len(buf) >= p + 4 + ln:
+                    mask, data = buf[p:p + 4], buf[p + 4:p + 4 + ln]
+                    buf = buf[p + 4 + ln:]
+                    yield op, bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+                    continue
+            break
+        chunk = os.read(0, 65536)
+        if not chunk:
+            return
+        buf += chunk
+
+
+def live(headers, state):
+    if headers.get("authorization") != f"Bearer {TOKEN}" or state.get("signed_out"):
+        return reply(401, {"error": "Sign in required"})
+    key = headers.get("sec-websocket-key", "")
+    accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+    os.write(1, f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode())
+    files = state.setdefault("files", {})
+    snap = [{"path": p, "content": f["content"], "modified": f["modified"]} for p, f in files.items() if p.startswith("/Kernel/")]
+    ws_send(json.dumps({"type": "snapshot", "files": snap}))
+    for op, data in ws_frames():
+        if op == 8:
+            os.write(1, b"\x88\x00")
+            return
+        if op != 1:
+            continue
+        m = json.loads(data)
+        path = m.get("path", "")
+        name = path.rsplit("/", 1)[-1]
+        state = load()
+        files = state.setdefault("files", {})
+        echo = f"/Kernel/echo-{name}"
+        if m.get("type") == "put":
+            files[path] = {"content": m["content"], "modified": int(time.time() * 1000)}
+            if not name.startswith("echo-"):
+                files[echo] = {"content": m["content"].upper(), "modified": int(time.time() * 1000)}
+                ws_send(json.dumps({"type": "put", "path": echo, "content": m["content"].upper(), "modified": 0}))
+        elif m.get("type") == "delete":
+            files.pop(path, None)
+            if not name.startswith("echo-") and files.pop(echo, None) is not None:
+                ws_send(json.dumps({"type": "delete", "path": echo}))
+        save(state)
+
+
 def main():
     method, target, headers, body = read_request()
     url = urlparse(target)
@@ -69,17 +145,21 @@ def main():
         if code != CODE or state.get("claimed"):
             return reply(400, {"error": "That code is wrong or expired."})
         state["claimed"] = True
+        state["signed_out"] = False
         state["device"] = json.loads(body).get("device")
         save(state)
         return reply(200, {"token": TOKEN, "user": {"id": "u1", "name": "Tal", "role": "owner"}})
     if headers.get("authorization") != f"Bearer {TOKEN}" or state.get("signed_out"):
         return reply(401, {"error": "Sign in required"})
+    if url.path == "/api/files/live":
+        return live(headers, state)
     path = unquote(parse_qs(url.query).get("path", [""])[0])
     files = state.setdefault("files", {})
     if method == "GET" and url.path == "/api/id/me":
         return reply(200, {"user": {"id": "u1", "name": "Tal"}, "devices": [{"id": "a"}, {"id": "b"}], "passkeys": []})
     if method == "POST" and url.path == "/api/id/logout":
         state["signed_out"] = True
+        state["claimed"] = False  # the test can link again
         save(state)
         return reply(200, {"ok": True})
     if method == "GET" and url.path == "/api/files":

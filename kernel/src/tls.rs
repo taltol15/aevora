@@ -152,10 +152,6 @@ impl TlsStream {
         }
     }
 
-    pub fn tcp(&self) -> Tcp {
-        self.tcp
-    }
-
     /// One pass of the state machine. Sends whatever rustls wants sent.
     async fn pump(&mut self, payload: Option<&[u8]>) -> Result<Progress, Error> {
         loop {

@@ -133,7 +133,7 @@ async fn net_request(req: alloc::vec::Vec<u8>) -> alloc::vec::Vec<u8> {
                 if let Some(c) = cfg {
                     s += &format!("ip {}\nmask {}\ngateway {}\ndns {}\n", net::format_ip(c.ip), net::format_ip(c.mask), net::format_ip(c.gateway), net::format_ip(c.dns));
                 }
-                s += &format!("frames {tx} sent, {rx} received\n");
+                s += &format!("frames {tx} sent, {rx} received, {} TCP connections open\n", net::tcp_connections());
                 s += &format!("tls trusts {} root certificates\n", crate::tls::root_count());
                 Ok(s.into_bytes())
             }
@@ -174,6 +174,11 @@ async fn cloud_request(req: alloc::vec::Vec<u8>) -> alloc::vec::Vec<u8> {
             None => Ok("usage: cloud link <code> [server]".into()),
         },
         "unlink" => cloud::unlink().await.map(|_| "signed out; this machine is no longer linked".into()),
+        "live" => match a {
+            Some("on") => cloud::set_live(true).map(|_| "live sync on: files flow both ways as they change".into()),
+            Some("off") => cloud::set_live(false).map(|_| "live sync off (cloud sync still works)".into()),
+            _ => Ok(format!("live sync: {}", cloud::live_status())),
+        },
         "status" => cloud::status().await,
         "ls" => cloud::list().await.map(|files| {
             let mut s = alloc::string::String::new();
@@ -209,7 +214,7 @@ async fn cloud_request(req: alloc::vec::Vec<u8>) -> alloc::vec::Vec<u8> {
             }
             s
         }),
-        _ => Ok("cloud link <code> [server] · status · ls · get <path> [name] · put <name> [path] · sync · unlink".into()),
+        _ => Ok("cloud link <code> [server] · status · live [on|off] · ls · get <path> [name] · put <name> [path] · sync · unlink".into()),
     };
     let (status, payload) = match result {
         Ok(p) => (0u8, p),
