@@ -96,6 +96,12 @@ fn keyboard() -> TestResult {
     check!(d.feed(0x0E) == Some(Key::Backspace), "backspace");
     d.feed(0xE0);
     check!(d.feed(0x48) == Some(Key::Up), "extended up arrow");
+    d.feed(0xE0);
+    check!(d.feed(0x4B) == Some(Key::Left), "extended left arrow");
+    d.feed(0x1D); // ctrl down
+    check!(d.feed(0x1F) == Some(Key::Ctrl('s')), "ctrl+s");
+    d.feed(0x9D); // ctrl up
+    check!(d.feed(0x1F) == Some(Key::Char('s')), "s again after ctrl is released");
     Ok(())
 }
 
@@ -196,6 +202,8 @@ fn drive(max_ticks: u64, done: impl Fn() -> bool) {
     let mut ex = Executor::new();
     ex.add(services::clock_task());
     ex.add(services::random_task());
+    ex.add(services::files_task());
+    ex.add(services::files_ro_task());
     ex.add(Task::new("windows", Arc::new(Mutex::new(CapSpace::new())), crate::wm::run()));
     let deadline = arch::ticks() + max_ticks;
     while !done() && arch::ticks() < deadline {
@@ -530,6 +538,44 @@ fn windows() -> TestResult {
     Ok(())
 }
 
+fn editor() -> TestResult {
+    use crate::{fs, wm};
+    if !wm::available() {
+        return Ok(());
+    }
+    let find = || wm::app_windows().into_iter().find(|(_, t)| t.starts_with("Edit")).map(|(id, _)| id);
+    let title = |id: u32| wm::app_windows().into_iter().find(|(i, _)| *i == id).map(|(_, t)| t).unwrap_or_default();
+    let pid = start("edit", sched::caps_for("edit"))?;
+    drive(300, || find().is_some());
+    let id = find().ok_or("edit never opened a window")?;
+    wm::click(id, 90, 15); // New
+    drive(200, || title(id).contains("untitled-1.txt"));
+    check!(title(id) == "Edit — untitled-1.txt •", "New opened an unsaved file: {:?}", title(id));
+    for c in "hello".chars() {
+        wm::key(id, Key::Char(c));
+    }
+    wm::key(id, Key::Ctrl('s'));
+    drive(200, || fs::read("untitled-1.txt").is_ok_and(|d| d == b"hello"));
+    check!(fs::read("untitled-1.txt").ok().as_deref() == Some(&b"hello"[..]), "typed text saved with Ctrl+S (files.write)");
+    check!(title(id) == "Edit — untitled-1.txt", "no longer marked unsaved: {:?}", title(id));
+
+    // The file changes elsewhere (e.g. live sync): the editor shows the new version.
+    fs::write_from_sync("untitled-1.txt", b"changed elsewhere").map_err(|e| format!("{e}"))?;
+    drive(250, || false);
+    wm::key(id, Key::End);
+    wm::key(id, Key::Char('!'));
+    wm::key(id, Key::Ctrl('s'));
+    drive(200, || fs::read("untitled-1.txt").is_ok_and(|d| d.ends_with(b"!")));
+    check!(fs::read("untitled-1.txt").ok().as_deref() == Some(&b"changed elsewhere!"[..]), "the editor picked up the outside change: {:?}", fs::read("untitled-1.txt").map(|d| String::from_utf8_lossy(&d).into_owned()));
+
+    wm::close(id);
+    drive(200, || sched::info(pid).is_some_and(|p| !p.state.is_alive()));
+    let p = finished(pid);
+    check!(matches!(p.state, State::Exited(0)), "edit quit with its window: {}", p.state.label());
+    let _ = fs::delete("untitled-1.txt");
+    Ok(())
+}
+
 fn dns_parsing() -> TestResult {
     use crate::net::{parse_dns_answer, Error};
     // Answer for "aevora.dev": a CNAME, then an A record, both using name compression.
@@ -574,6 +620,7 @@ const TESTS: &[(&str, fn() -> TestResult)] = &[
     ("Aevora Cloud: link, sync, live sync, unlink", cloud),
     ("mouse packets", mouse_packets),
     ("windows: draw, click, move, close", windows),
+    ("text editor (files.write)", editor),
 ];
 
 /// Run every test, print one line each. Returns (passed, failed).

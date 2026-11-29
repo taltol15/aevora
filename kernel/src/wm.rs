@@ -44,9 +44,12 @@ const MIN_H: i32 = 90;
 /// The corner you drag to resize a window.
 const GRIP: i32 = 16;
 const UI_SIZE: u16 = 15;
+/// The grid of the `mtext` command.
+pub const MONO_W: i32 = 9;
+pub const MONO_H: i32 = 20;
 const TERMINAL_ID: u32 = 1;
 /// Programs in the top bar's launcher.
-const LAUNCHERS: [&str; 3] = ["Terminal", "Clock", "Sketch"];
+const LAUNCHERS: [&str; 4] = ["Terminal", "Edit", "Clock", "Sketch"];
 
 pub struct Framebuffer {
     pub ptr: *mut u8,
@@ -380,6 +383,7 @@ impl Wm {
                     self.raise(TERMINAL_ID);
                     None
                 }
+                "Edit" => Some("edit"),
                 "Clock" => Some("clock"),
                 _ => Some("sketch"),
             };
@@ -595,6 +599,19 @@ impl Wm {
                         changed = changed.union(&r);
                     }
                 }
+                "mtext" => {
+                    // Monospace on a fixed 9 × 20 px grid, so programs can place a cursor.
+                    if let (Some(x), Some(y), Some(c)) = (num(0), num(1), hex(2)) {
+                        let s = rest.splitn(4, ' ').nth(3).unwrap_or("");
+                        let mut n = 0;
+                        for (i, ch) in s.chars().take(400).enumerate() {
+                            let cell = Rect::new(x + i as i32 * MONO_W, y, MONO_W, MONO_H);
+                            font::draw_char(surface, cell.x, y + 1, ch, Face::Mono, 15, c, cell.intersect(&all));
+                            n = i as i32 + 1;
+                        }
+                        changed = changed.union(&Rect::new(x, y, n * MONO_W, MONO_H).intersect(&all));
+                    }
+                }
                 "title" => win.title = rest.chars().take(40).collect(),
                 _ => {}
             }
@@ -648,6 +665,12 @@ pub fn deliver_key(key: Key) -> bool {
             Key::Escape => "key escape".into(),
             Key::Up => "key up".into(),
             Key::Down => "key down".into(),
+            Key::Left => "key left".into(),
+            Key::Right => "key right".into(),
+            Key::Home => "key home".into(),
+            Key::End => "key end".into(),
+            Key::Delete => "key delete".into(),
+            Key::Ctrl(c) => alloc::format!("key ctrl+{c}"),
         };
         let id = wm.focus;
         wm.send_event(id, &name);
@@ -678,7 +701,7 @@ pub fn step() -> Option<&'static str> {
 pub async fn run() {
     loop {
         if let Some(program) = step() {
-            if let Err(e) = crate::sched::spawn(program, crate::sched::standard_caps()) {
+            if let Err(e) = crate::sched::spawn(program, crate::sched::caps_for(program)) {
                 crate::kcolor!(color::BAD, "can't start {program}: {e}\n");
             }
         }
@@ -761,6 +784,13 @@ pub fn drag_grip(id: u32, dx: i32, dy: i32) {
             wm.on_packet(mouse::Packet { dx: 0, dy: 0, left: false, right: false });
         }
     });
+}
+
+/// Send a key to a window, as if typed while it had focus.
+pub fn key(id: u32, key: Key) {
+    let focus = with(|wm| core::mem::replace(&mut wm.focus, id));
+    deliver_key(key);
+    with(|wm| wm.focus = focus.unwrap_or(TERMINAL_ID));
 }
 
 pub fn drag_title(id: u32, dx: i32, dy: i32) {

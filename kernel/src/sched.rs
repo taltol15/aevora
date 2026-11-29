@@ -31,7 +31,7 @@ use crate::paging::{self, AddressSpace};
 use crate::{elf, kprint, services};
 
 /// Largest buffer one system call may pass.
-const MAX_IO: u64 = 4096;
+const MAX_IO: u64 = 68 * 1024;
 /// Most handles one process may hold.
 const MAX_HANDLES: usize = 256;
 /// Output kept per process (the end of it), for `ps` and the self-tests.
@@ -196,6 +196,26 @@ pub fn standard_caps() -> CapSpace {
         rights: Rights::WRITE | Rights::TRANSFER | Rights::DUPLICATE,
     });
     caps
+}
+
+/// Extra permissions some programs get, like app permissions in Aevora OS.
+/// Everything else gets the standard handles, and `snoop` gets none.
+pub const PERMISSIONS: &[(&str, &str)] = &[("edit", "files.write: handle 6, read and write files"), ("snoop", "none at all (the untrusted demo)")];
+
+/// The handles a program starts with, by the table above.
+pub fn caps_for(program: &str) -> CapSpace {
+    match program {
+        "snoop" => CapSpace::new(),
+        "edit" => {
+            let mut caps = standard_caps();
+            caps.insert(Capability {
+                object: Object::Channel(services::FILES.clone()),
+                rights: Rights::WRITE | Rights::TRANSFER | Rights::DUPLICATE,
+            });
+            caps
+        }
+        _ => standard_caps(),
+    }
 }
 
 #[derive(Debug)]

@@ -19,6 +19,8 @@ pub mod handles {
     pub const FILES: u32 = 4;
     /// The window service, if given.
     pub const WINDOWS: u32 = 5;
+    /// The file service with write access (only programs with files.write).
+    pub const FILES_RW: u32 = 6;
 }
 
 pub mod rights {
@@ -197,8 +199,10 @@ pub mod gui {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Event {
         Key(char),
-        /// enter, backspace, tab, escape, up, down
+        /// enter, backspace, escape, arrows, home, end, delete, tab (see the consts)
         Special(u8),
+        /// A letter typed with Ctrl held.
+        Ctrl(char),
         Click(i32, i32),
         Drag(i32, i32),
         /// The window's content area changed size.
@@ -209,6 +213,14 @@ pub mod gui {
     pub const ENTER: u8 = 1;
     pub const BACKSPACE: u8 = 2;
     pub const ESCAPE: u8 = 3;
+    pub const LEFT: u8 = 4;
+    pub const RIGHT: u8 = 5;
+    pub const UP: u8 = 6;
+    pub const DOWN: u8 = 7;
+    pub const HOME: u8 = 8;
+    pub const END: u8 = 9;
+    pub const DELETE: u8 = 10;
+    pub const TAB: u8 = 11;
 
     fn parse(msg: &[u8]) -> Option<Event> {
         let s = core::str::from_utf8(msg).ok()?;
@@ -226,6 +238,15 @@ pub mod gui {
                 "enter" => Some(Event::Special(ENTER)),
                 "backspace" => Some(Event::Special(BACKSPACE)),
                 "escape" => Some(Event::Special(ESCAPE)),
+                "left" => Some(Event::Special(LEFT)),
+                "right" => Some(Event::Special(RIGHT)),
+                "up" => Some(Event::Special(UP)),
+                "down" => Some(Event::Special(DOWN)),
+                "home" => Some(Event::Special(HOME)),
+                "end" => Some(Event::Special(END)),
+                "delete" => Some(Event::Special(DELETE)),
+                "tab" => Some(Event::Special(TAB)),
+                r if r.starts_with("ctrl+") => r[5..].chars().next().map(Event::Ctrl),
                 r if r.chars().count() == 1 => r.chars().next().map(Event::Key),
                 _ => None,
             },

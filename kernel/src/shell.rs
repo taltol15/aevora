@@ -360,7 +360,8 @@ async fn execute(cmd: &str, caps: &Arc<Mutex<CapSpace>>, svc: Services) {
                 kcolor!(color::DIM, "  no programs were loaded with the kernel\n");
             }
             for (name, size) in list {
-                kprintln!("  {name:<10} {:>6} bytes", size);
+                let extra = sched::PERMISSIONS.iter().find(|(n, _)| *n == name).map_or("standard handles 1–5", |(_, p)| *p);
+                kprintln!("  {name:<10} {:>6} bytes   {extra}", size);
             }
         }
         "run" => {
@@ -368,8 +369,8 @@ async fn execute(cmd: &str, caps: &Arc<Mutex<CapSpace>>, svc: Services) {
                 kcolor!(color::WARN, "  usage: run <program> [&]\n");
                 return;
             };
-            // `snoop` is the untrusted demo: it gets no capabilities at all.
-            let caps = if name == "snoop" { CapSpace::new() } else { sched::standard_caps() };
+            // Each program gets the handles its permissions allow (see `programs`).
+            let caps = sched::caps_for(name);
             let pid = match sched::spawn(name, caps) {
                 Ok(pid) => pid,
                 Err(e) => {

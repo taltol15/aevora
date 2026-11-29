@@ -10,6 +10,13 @@ pub enum Key {
     Escape,
     Up,
     Down,
+    Left,
+    Right,
+    Home,
+    End,
+    Delete,
+    /// A letter with Ctrl held (lowercase).
+    Ctrl(char),
 }
 
 #[derive(Default)]
@@ -52,6 +59,11 @@ impl Decoder {
             }
             (true, 0x48) if !released => return Some(Key::Up),
             (true, 0x50) if !released => return Some(Key::Down),
+            (true, 0x4B) if !released => return Some(Key::Left),
+            (true, 0x4D) if !released => return Some(Key::Right),
+            (true, 0x47) if !released => return Some(Key::Home),
+            (true, 0x4F) if !released => return Some(Key::End),
+            (true, 0x53) if !released => return Some(Key::Delete),
             (true, 0x1C) if !released => return Some(Key::Enter),
             _ => {}
         }
@@ -60,6 +72,9 @@ impl Decoder {
         }
         let plain = NORMAL[make as usize];
         let letter = plain.is_ascii_lowercase();
+        if self.ctrl && letter {
+            return Some(Key::Ctrl(plain as char));
+        }
         let shifted = self.shift ^ (self.caps && letter);
         let byte = if shifted { SHIFTED[make as usize] } else { plain };
         match byte {
