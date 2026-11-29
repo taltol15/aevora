@@ -1,6 +1,6 @@
 # Aevora Kernel
 
-The bottom layer of Aevora OS: a small x86_64 kernel written from scratch in Rust (stable toolchain, `no_std`). It boots on real PC firmware (BIOS and UEFI) through the Limine bootloader. It runs programs in user mode, each in its own address space, schedules them preemptively, keeps files on a disk, talks to the network over TCP and TLS, syncs files live with your Aevora ID, has a text editor, shows programs in windows you move and resize with the mouse, and reaches hardware through drivers that are ordinary services. Today it runs in QEMU, with a shell in a Terminal window and self-tests.
+The bottom layer of Aevora OS: a small x86_64 kernel written from scratch in Rust (stable toolchain, `no_std`). It boots on real PC firmware (BIOS and UEFI) through the Limine bootloader. It runs programs in user mode, each in its own address space, schedules them preemptively, keeps files in folders on a disk, talks to the network over TCP and TLS, syncs files live with your Aevora ID, has Aevora AI built in (Ctrl+K), has a text editor, shows programs in windows you move and resize with the mouse, and reaches hardware through drivers that are ordinary services. Today it runs in QEMU, with a shell in a Terminal window and self-tests.
 
 ![Aevora Kernel](screenshots/kernel.png)
 
@@ -31,7 +31,9 @@ AEVORA_UEFI=1 scripts/run.sh selftest   # same, booting through UEFI firmware
 | `date` | Date and time from the real-time clock (asks the clock service) |
 | `lspci` | Devices on the PCI bus |
 | `random [n]` | Random bytes from the **entropy service** (virtio-rng driver) |
-| `ls`, `cat <f>`, `write <f> <text>`, `rm <f>` | Files on the disk, through the **file service** (AevFS) |
+| `ls [folder]`, `cd <folder>`, `pwd`, `mkdir <folder>` | Folders on the disk (AevFS). Paths are relative to the current folder; `..` goes up; `"quotes"` keep spaces |
+| `cat <f>`, `write <f> <text>`, `rm <path>` | Files, through the **file service**. `rm` removes a file or an empty folder |
+| `ask <anything>` | **Aevora AI**: answers, and can open programs and write files for you (`ask /new` starts over) |
 | `net` | Network card, address, gateway and DNS server (from DHCP) |
 | `ping <host>` | Four echo requests |
 | `host <name>` | Look a name up with DNS |
@@ -39,7 +41,8 @@ AEVORA_UEFI=1 scripts/run.sh selftest   # same, booting through UEFI firmware
 | `cloud link <code> [server]` | Link this machine to your Aevora ID with a one-time code from Aevora OS (Account → Link a device) |
 | `cloud status`, `cloud ls` | Who you're signed in as; the files in your account |
 | `cloud live [on\|off]` | Live sync (on after linking): changes flow both ways as they happen |
-| `cloud sync` | A one-off two-way sync between the disk and the account's `/Kernel` folder |
+| `cloud sync` | A one-off two-way sync between the disk and the account |
+| `cloud folder [/path]` | Which account folder the disk mirrors: the whole account (`/`) for new links |
 | `cloud get <path> [name]`, `cloud put <name> [path]` | Copy one file down or up |
 | `cloud unlink` | Sign this machine out |
 | `disk`, `disk read <s>`, `disk write <s> <text>` | The raw **disk service** (virtio-blk driver): size, or one 512-byte sector |
@@ -62,6 +65,7 @@ AEVORA_UEFI=1 scripts/run.sh selftest   # same, booting through UEFI firmware
 | `clock` | A window with the time, from the real-time clock. Click **Clock** in the top bar |
 | `sketch` | A window to draw in with the mouse; keys `r g b y w` pick colors, `c` clears. Click **Sketch** in the top bar |
 | `edit` | A text editor in a window. Click **Edit** in the top bar. It's the one program with the `files.write` permission |
+| `ask` | Aevora AI in a window. Press **Ctrl+K** anywhere, or click **Ask** in the top bar. It's the one program with the `ai` permission |
 
 ### Permissions
 
@@ -71,6 +75,7 @@ Like app permissions in Aevora OS, each program starts with the handles its entr
 |---|---|
 | most | 1 console, 2 clock, 3 random, 4 files (read-only), 5 windows |
 | `edit` | the same, plus **6: files, read and write** |
+| `ask` | the same, plus **7: Aevora AI** (which can open programs and write files for you) |
 | `snoop` | nothing at all |
 | `spinner` | Computes forever and never yields. The shell stays responsive anyway: that's preemption |
 | `crash` | Writes to address 0. The kernel stops it; nothing else notices |
@@ -93,6 +98,7 @@ Like app permissions in Aevora OS, each program starts with the handles its entr
           tls.rs     TLS 1.3/1.2 (rustls, no_std) over the kernel's TCP
           cloud.rs   Aevora ID link, sync, live sync  font.rs  Inter + JetBrains Mono (fontdue)
           ws.rs      WebSocket client (RFC 6455)     tls.rs  persistent TLS streams
+          ai.rs      Aevora AI: relay requests + kernel tools
           virtio.rs  virtqueues, rng + blk + net    pci.rs  bus scan    rtc.rs  CMOS clock
           cap.rs     capabilities, rights, channels, transfer
           task.rs    executor: poll, lend the CPU to processes, else hlt
@@ -171,18 +177,20 @@ The virtio drivers share virtqueues with the device in physically contiguous mem
 
 ### Files: AevFS
 
-A small, flat file system on the virtio disk, in 4 KiB blocks:
+A small file system with folders on the virtio disk, in 4 KiB blocks (version 2):
 
 ```
-block 0      superblock: "AEVORAFS", version, size
-block 1      allocation bitmap
-blocks 2–5   directory: 128 entries (name ≤ 47 bytes, size, modified time, 16 block numbers)
-blocks 6…    file data (files up to 64 KiB)
+block 0       superblock: "AEVORAFS", version, size
+block 1       allocation bitmap
+blocks 2–17   directory: 256 entries (path ≤ 160 bytes, folder flag, size, modified time, 16 block numbers)
+blocks 18…    file data (files up to 64 KiB)
 ```
 
-A blank disk is formatted at boot and gets a `welcome.txt`. Writes go to fresh blocks first and only then switch the directory entry, so an interrupted write leaves the old file intact. Entries that point outside the data area are ignored rather than trusted.
+Each entry holds a whole path, like `notes/todo.txt`, the same way Aevora Sync keeps a flat map of paths. A folder exists because files are in it, or because `mkdir` made an entry for an empty one. Names can have spaces, so files from Aevora OS ("Welcome to Aevora.md") fit as they are. Paths can't have empty, `.` or `..` parts; a file can't stand where a folder is, or the other way round; only empty folders can be removed.
 
-The **file service** answers `list`, `read`, `write`, `delete` and `df`. It listens on two channels: the shell holds a handle to the full one, and every program gets handle 4 to a **read-only** one, where `write` and `delete` are refused. Same service, different capability, different power.
+A blank disk is formatted at boot and gets a `welcome.txt`. A **version 1 disk** (from Aevora 0.7 to 1.0, without folders) is upgraded when it's mounted: its files are read into memory, the disk is reformatted, and they're written back, so nothing is lost. Writes go to fresh blocks first and only then switch the directory entry, so an interrupted write leaves the old file intact. Entries that point outside the data area are ignored rather than trusted.
+
+The **file service** answers `list`, `ls <folder>`, `read`, `write`, `delete`, `mkdir` and `df`. It listens on two channels: the shell holds a handle to the full one, and every program gets handle 4 to a **read-only** one, where `write`, `delete` and `mkdir` are refused. Same service, different capability, different power.
 
 ### Network
 
@@ -210,7 +218,9 @@ The kernel is a device on your Aevora ID, like a laptop or a phone.
 2. In the kernel: `cloud link ABCD-1234`. The kernel trades the code for a session of its own (`/api/id/link/claim`) and shows up in your device list as "Aevora Kernel".
 3. **Live sync** starts by itself. The kernel keeps a WebSocket open to the cloud (`/api/files/live`, over TLS). Every write and delete on the disk goes up as it happens, and every change made on another device comes down, deletions included. `cloud status` says what it's doing, and `cloud live off` stops it. If the connection drops, it reconnects, waiting 2 seconds at first and up to a minute.
 
-When the connection opens, the cloud sends a snapshot of `/Kernel`, and the kernel merges it with the disk. Files on one side only are copied over; files on both sides that differ go the way of the newer one. `cloud sync` does the same merge on demand. Only text files go up.
+**What it mirrors.** A new link mirrors the whole account: the disk's folders are the account's folders, so the kernel sees everything, and a file the kernel writes in `notes/` appears in `/notes` on every device. `cloud folder /Kernel` limits it to one folder (machines linked before folders existed keep `/Kernel`). Empty folders aren't synced; the account only has files.
+
+When the connection opens, the cloud sends a snapshot of the mirrored folder, and the kernel merges it with the disk. Files on one side only are copied over; files on both sides that differ go the way of the newer one. `cloud sync` does the same merge on demand. Only text files go up.
 
 The cloud side is a thin layer over the account's live sync document, the same one every device shares through Aevora Sync. A file the kernel writes appears at once in the Files app of every signed-in device, and edits from there show up in the kernel's editor:
 
@@ -221,6 +231,27 @@ The live protocol is JSON over the WebSocket: the server sends `{"type":"snapsho
 **Where the session lives.** The token is kept on the disk in `.cloud`. Names starting with `.` are the kernel's own: the file service never lists, reads or changes them, so no program can read the token, even through its file handle. Linking to an `http://` server works, for a cloud on your own network, with a warning, since the token then travels unencrypted.
 
 The default server is the public Aevora Cloud; `cloud link <code> https://your-server` picks another. The self-test uses `scripts/test-cloud.py`, a stand-in that speaks just enough of the API, at `10.0.2.104` over QEMU's guestfwd, including the live protocol. It echoes each file the kernel sends back as `echo-<name>`, so the test can see both directions.
+
+### Aevora AI
+
+Press **Ctrl+K** anywhere (or click **Ask**) and type, or use `ask` in the shell. The kernel sends the question to the **Aevora AI relay** of the cloud it's linked to (`/api/ai/aevora/v1/messages`, the shape of Anthropic's Messages API). The relay holds the provider key, picks the real model for the `aevora-smart` tier, and counts the person's allowance; the kernel only ever has its own session.
+
+The model can act through five tools, and nothing else:
+
+| Tool | Does |
+|---|---|
+| `open_program` | Open edit, clock, sketch, hello, dice or files |
+| `list_files`, `read_file` | Look at the disk |
+| `write_file` | Create or replace a text file (folders as needed); with live sync, it reaches the other devices |
+| `system_info` | Date, uptime, memory, processes, network, cloud, disk |
+
+Paths that are private to the kernel (like the cloud session in `.cloud`) are refused, whatever the model asks for, and there's no tool that runs commands. Whatever the kernel did is listed with the answer (`✓ saved notes/plants.txt`).
+
+Requests are plain Messages API calls: the kernel's tools, `output_config.effort: "low"` for quick answers, no streaming. When the model uses tools, the kernel runs them, sends every result back in one message, and passes the model's turn back unchanged, thinking blocks included. A refusal is reported as one. The last few questions and answers go along for follow-ups; `ask /new` starts over.
+
+![Aevora AI in the kernel](screenshots/kernel-ai.png)
+
+The self-test uses a scripted stand-in model in `scripts/test-cloud.py`, which checks each request the way the API would (an Aevora tier, no streaming, the kernel's tools, the thinking block passed back).
 
 ### Edit
 
@@ -310,13 +341,15 @@ Add a `[[bin]]` entry for it in `kernel/user/programs/Cargo.toml` and its name t
 | WebSocket handshake and frames | SHA-1 and Base64; the handshake and masked-frame examples from RFC 6455; 64-bit lengths; partial frames wait |
 | Aevora Cloud: link, sync, live sync, unlink | A wrong code is refused; linking saves a session no program can read; sync sends the kernel's file up and brings the web's file down; a second sync has nothing to do; live sync connects, a local write goes up and the answer comes down by itself, deletions travel, it can be turned off; unlink forgets the session |
 | mouse packets | Sync bit, three-byte packets, negative movement, buttons |
+| folders | Implied and empty folders, deep paths, listings, every rule (no `..`, file vs folder, non-empty folders stay), names with spaces, remount |
+| upgrade from a version 1 disk | A disk written the 0.7–1.0 way is upgraded with every file, a private one included |
+| Aevora AI: answers, tools, privacy | Not linked: no AI; an answer; a follow-up carries the conversation; the model opens the clock and writes a note through tools; it can't read the kernel's private files |
 | text editor (files.write) | `edit` makes a new file, types, saves with Ctrl+S, picks up a change made elsewhere, and quits with its window |
 | windows: draw, click, move, resize, close | `sketch` draws through its window capability, a click reaches it and it draws there, dragging the title bar moves the window, resizing keeps the drawing and the program repaints, closing it ends the program, and killing `clock` removes its window |
 
 ## What's next
 
-1. **Directories in AevFS**, so the kernel can sync more than one folder.
-2. **Interrupt-driven drivers** and a block cache.
-3. **SMP:** use every CPU core.
-4. **Aevora AI in the kernel:** the intent bar, over the same TLS connection.
-5. **Aevora on Aevora:** run the OS shell on the kernel, with the same Core API the web version uses.
+1. **Interrupt-driven drivers** and a block cache.
+2. **SMP:** use every CPU core.
+3. **Bigger files** (indirect blocks) and binary files in sync.
+4. **Aevora on Aevora:** run the OS shell on the kernel, with the same Core API the web version uses.

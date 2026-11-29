@@ -4,6 +4,13 @@ description: What's new in each version of Aevora.
 ---
 # Changelog
 
+## 1.1 “Ask”
+- **Aevora AI in the kernel.** Press Ctrl+K anywhere and ask. It answers, and it can do things for you: open a program, save a note, look through your files, check the system. Whatever it did is listed with the answer. It uses your Aevora ID's AI allowance; no key needed.
+- **Folders.** The kernel's disk has folders now: `cd`, `mkdir`, `ls`, and names with spaces. Disks from earlier versions are upgraded automatically, with every file kept.
+- **Your whole account.** New links mirror all your files, folders included, instead of only one folder.
+- AI is a permission too: only the Ask window has it.
+- 29 kernel self-tests on every change, on BIOS and UEFI.
+
 ## 1.0 “Live”
 - **Live sync.** Once linked, the kernel keeps a live connection to Aevora Cloud. A file you write in the kernel appears on your other devices as you save it, and changes from them, deletions too, arrive in the kernel by themselves. No sync command needed.
 - **Edit, a text editor.** Open it from the kernel's top bar. Type, move around with the arrows, and save with Ctrl+S. If the file changes on another device while it's open, the editor shows the new version.

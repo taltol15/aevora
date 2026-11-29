@@ -4,7 +4,7 @@
 
 Aevora has no start menu. You press <kbd>⌘/Ctrl K</kbd> (or tap **Ask Aevora**) and say what you want. The OS opens things, restyles itself, arranges your windows, or builds a live UI *surface* for you on the spot. It works in English, Hebrew, or any other language your AI provider speaks.
 
-> Status: **1.0 "Live"**. Milestones 1–4 are done: Core + OS shell; Aevora ID, Cloud and Sync; Aevora Store + app SDK; Aevora AI. Milestone 5 is under way: the Aevora Kernel, written in Rust, boots on BIOS and UEFI, runs programs in user mode with preemptive scheduling, keeps files on its own file system, talks to the network (DHCP, DNS, TCP, TLS), has resizable windows with real fonts and a text editor, and syncs files live with your Aevora ID. Aevora runs in any modern browser and installs as a PWA.
+> Status: **1.1 "Ask"**. Milestones 1–4 are done: Core + OS shell; Aevora ID, Cloud and Sync; Aevora Store + app SDK; Aevora AI. Milestone 5 is under way: the Aevora Kernel, written in Rust, boots on BIOS and UEFI, runs programs in user mode with preemptive scheduling, keeps files on its own file system, talks to the network (DHCP, DNS, TCP, TLS), has resizable windows with real fonts and a text editor, folders, Aevora AI built in (Ctrl+K), and syncs files live with your Aevora ID. Aevora runs in any modern browser and installs as a PWA.
 
 | AI-generated surface | Aevora ID: link a device | Synced note on a phone |
 |---|---|---|
@@ -117,7 +117,7 @@ Details, design and roadmap: **[docs/KERNEL.md](docs/KERNEL.md)**.
 | **Aevora Sync** | Offline-first sync built on Yjs CRDTs | ✅ `packages/sync` + `apps/shell/src/cloud` |
 | **Aevora Store** | Sandboxed apps with permissions, signed packages, publishing, SDK + CLI | ✅ `packages/sdk`, `apps/cloud`, Store app |
 | **Aevora Workspace** | Files, docs and a terminal in the cloud | Partly here (Files, Notes, Terminal) |
-| **Aevora Kernel** | Capability-based Rust kernel: boots on BIOS/UEFI, user-mode processes with preemption, syscalls gated by capabilities, PCI + virtio drivers as services, AevFS, TCP/IP + TLS, a compositor with windows and real fonts, Aevora ID link + live file sync, a text editor, self-tests in CI | 🚧 `kernel/` ([docs/KERNEL.md](docs/KERNEL.md)) |
+| **Aevora Kernel** | Capability-based Rust kernel: boots on BIOS/UEFI, user-mode processes with preemption, syscalls gated by capabilities, PCI + virtio drivers as services, AevFS, TCP/IP + TLS, a compositor with windows and real fonts, Aevora ID link + live file sync, folders, Aevora AI with kernel tools, a text editor, self-tests in CI | 🚧 `kernel/` ([docs/KERNEL.md](docs/KERNEL.md)) |
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the pieces fit together and the roadmap.
 

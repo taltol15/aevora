@@ -240,6 +240,7 @@ const shots = [
   ["phone-habits.webp", "Habits on a phone, synced from the laptop."],
   ["phone-apps.webp", "All your apps on a phone."],
   ["kernel.webp", "Aevora Kernel: written in Rust, with windows, real fonts and a mouse."],
+  ["kernel-ai.webp", "Aevora AI in the kernel: ask, and it saves a note that syncs to your other devices."],
   ["kernel-cloud.webp", "Live sync: the kernel's editor and Aevora OS in the browser, showing the same file."],
 ];
 write("/screenshots/", layout({
