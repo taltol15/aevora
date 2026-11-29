@@ -42,7 +42,7 @@ const HELP: &[(&str, &str)] = &[
     ("echo <text>", "print text"),
     ("clear", "clear the screen"),
     ("reboot", "restart the machine"),
-    ("halt", "power off (under QEMU)"),
+    ("halt", "power off"),
 ];
 
 fn prompt(cwd: &str) {
@@ -550,7 +550,7 @@ async fn execute(cmd: &str, caps: &Arc<Mutex<CapSpace>>, svc: Services, cwd: &mu
         "reboot" => arch::reboot(),
         "halt" => {
             kprintln!("  powering off");
-            qemu::exit(qemu::ExitCode::Success)
+            qemu::power_off()
         }
         other => kcolor!(color::WARN, "  unknown command '{other}'. Type help.\n"),
     }

@@ -19,35 +19,12 @@ use rustls::{CertificateError, ClientConfig, RootCertStore};
 use spin::Mutex;
 
 use crate::net::{self, Error, Tcp, TlsFailure};
-use crate::{rtc, serial_println, virtio};
+use crate::{rtc, serial_println};
 
 // ── Randomness for the crypto crates ───────────────────────────────────────
 
-fn rdrand() -> Option<u64> {
-    // CPUID.1:ECX bit 30 says RDRAND exists.
-    let ecx = core::arch::x86_64::__cpuid(1).ecx;
-    if ecx & (1 << 30) == 0 {
-        return None;
-    }
-    for _ in 0..10 {
-        let (v, ok): (u64, u8);
-        unsafe { core::arch::asm!("rdrand {}", "setc {}", out(reg) v, out(reg_byte) ok, options(nomem, nostack)) };
-        if ok == 1 {
-            return Some(v);
-        }
-    }
-    None
-}
-
 fn kernel_random(buf: &mut [u8]) -> Result<(), getrandom::Error> {
-    if buf.chunks_mut(4096).all(|c| virtio::random(c).is_ok()) {
-        return Ok(());
-    }
-    for chunk in buf.chunks_mut(8) {
-        let v = rdrand().ok_or(getrandom::Error::UNSUPPORTED)?.to_le_bytes();
-        chunk.copy_from_slice(&v[..chunk.len()]);
-    }
-    Ok(())
+    crate::rng::fill(buf).map_err(|_| getrandom::Error::UNSUPPORTED)
 }
 
 getrandom::register_custom_getrandom!(kernel_random);

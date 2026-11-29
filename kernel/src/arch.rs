@@ -25,6 +25,8 @@ pub const TIMER_HZ: u64 = 100;
 pub const VECTOR_TIMER: u64 = 32;
 pub const VECTOR_KEYBOARD: u64 = 33;
 pub const VECTOR_MOUSE: u64 = 44;
+/// The local APIC's spurious interrupt: ignored, no EOI.
+pub const VECTOR_SPURIOUS: u64 = 0xFF;
 
 // ── GDT + TSS ────────────────────────────────────────────────────────────
 
@@ -116,7 +118,7 @@ global_asm!(
     stub_err!(30), stub_noerr!(31), stub_noerr!(32), stub_noerr!(33), stub_noerr!(34), stub_noerr!(35),
     stub_noerr!(36), stub_noerr!(37), stub_noerr!(38), stub_noerr!(39), stub_noerr!(40), stub_noerr!(41),
     stub_noerr!(42), stub_noerr!(43), stub_noerr!(44), stub_noerr!(45), stub_noerr!(46), stub_noerr!(47),
-    stub_noerr!(128), stub_noerr!(129),
+    stub_noerr!(128), stub_noerr!(129), stub_noerr!(255),
     ".section .rodata",
     ".balign 8",
     ".global AEVORA_ISR_TABLE",
@@ -125,13 +127,13 @@ global_asm!(
     "  .quad isr_12, isr_13, isr_14, isr_15, isr_16, isr_17, isr_18, isr_19, isr_20, isr_21, isr_22, isr_23",
     "  .quad isr_24, isr_25, isr_26, isr_27, isr_28, isr_29, isr_30, isr_31, isr_32, isr_33, isr_34, isr_35",
     "  .quad isr_36, isr_37, isr_38, isr_39, isr_40, isr_41, isr_42, isr_43, isr_44, isr_45, isr_46, isr_47",
-    "  .quad isr_128, isr_129",
+    "  .quad isr_128, isr_129, isr_255",
     ".section .text",
     dispatch = sym isr_dispatch,
 );
 
 extern "C" {
-    static AEVORA_ISR_TABLE: [u64; 50];
+    static AEVORA_ISR_TABLE: [u64; 51];
 }
 
 // ── IDT ──────────────────────────────────────────────────────────────────
@@ -263,6 +265,7 @@ pub fn init() {
         }
         idt.0[VECTOR_SYSCALL as usize] = Gate::interrupt(table[48], gdt.code.0, 0, 3);
         idt.0[VECTOR_KERNEL_YIELD as usize] = Gate::interrupt(table[49], gdt.code.0, 0, 0);
+        idt.0[VECTOR_SPURIOUS as usize] = Gate::interrupt(table[50], gdt.code.0, 0, 0);
         let ptr = DescriptorTablePointer { limit: (core::mem::size_of::<Idt>() - 1) as u16, base: idt.0.as_ptr() as u64 };
         unsafe { asm!("lidt [{}]", in(reg) &ptr, options(readonly, nostack, preserves_flags)) };
     }
@@ -281,7 +284,35 @@ pub fn init() {
         Port::<u8>::new(0x40).write(divisor as u8);
         Port::<u8>::new(0x40).write((divisor >> 8) as u8);
     }
+    virtual_wire();
     x86_64::instructions::interrupts::enable();
+}
+
+/// Put the local APIC in "virtual wire" mode: the legacy PIC's interrupts
+/// arrive through LINT0. Firmware usually leaves it like this, but not all
+/// UEFI firmware does (e.g. some VMware and real machines), and without it
+/// the timer and keyboard would be silent.
+fn virtual_wire() {
+    use x86_64::registers::model_specific::Msr;
+    let mut base_msr = Msr::new(0x1B);
+    let base = unsafe { base_msr.read() };
+    // Make sure the APIC is globally enabled.
+    if base & (1 << 11) == 0 {
+        unsafe { base_msr.write(base | (1 << 11)) };
+    }
+    let Some(apic) = crate::paging::map_mmio(base & 0xFFFF_F000, 0x1000) else { return };
+    let reg = |off: usize, v: u32| unsafe { (apic.add(off) as *mut u32).write_volatile(v) };
+    reg(0x80, 0); // task priority: accept everything
+    reg(0xF0, 0x100 | VECTOR_SPURIOUS as u32); // enable, spurious vector
+    reg(0x350, 0x700); // LINT0: ExtINT (the PIC)
+    reg(0x360, 0x400); // LINT1: NMI
+    APIC_READY.store(true, Ordering::Relaxed);
+}
+
+static APIC_READY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub fn apic_ready() -> bool {
+    APIC_READY.load(Ordering::Relaxed)
 }
 
 const EXCEPTIONS: [&str; 32] = [
@@ -312,6 +343,7 @@ extern "C" fn isr_dispatch(frame: &mut TrapFrame) {
         }
         VECTOR_SYSCALL if from_user(frame) => crate::sched::syscall(frame),
         VECTOR_KERNEL_YIELD if !from_user(frame) => crate::sched::kernel_yield(frame),
+        VECTOR_SPURIOUS => {}
         3 => {
             // int3: recoverable. Used by the self-test to prove exceptions return.
             BREAKPOINTS.fetch_add(1, Ordering::Relaxed);

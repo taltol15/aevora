@@ -17,7 +17,26 @@ scripts/run.sh selftest      # run the self-tests; exit code 0 = all passed
 AEVORA_UEFI=1 scripts/run.sh selftest   # same, booting through UEFI firmware
 ```
 
-`scripts/build-iso.sh` produces `target/aevora.iso`, a hybrid BIOS + UEFI image. You can also write it to a USB stick and boot a PC with it. That's experimental: the kernel uses the legacy PS/2 keyboard and PIC, which many modern machines emulate but not all.
+`scripts/build-iso.sh` produces `target/aevora.iso` (about 8 MB), a hybrid BIOS + UEFI image. CI builds it on every change too: download **aevora-kernel-iso** from the run's artifacts.
+
+### On VMware ESXi, and other hardware
+
+The ISO boots in a VMware ESXi virtual machine. Step by step: [Run the Aevora Kernel on VMware ESXi](https://aevora-site-production.up.railway.app/kb/esxi/). In short: Guest OS **Other (64-bit)**, an **E1000** or **E1000E** network adapter, the disk on a **SATA** controller, Secure Boot off.
+
+Besides virtio (QEMU), the kernel drives what VMware and most PCs have:
+
+| Hardware | Driver |
+|---|---|
+| SATA disks on an AHCI controller | `ahci.rs` (no disk at all: an 8 MiB RAM disk until power-off) |
+| Intel E1000 (82540EM, 82545EM) and E1000E (82574L) network cards | `e1000.rs` |
+| Random numbers without virtio-rng | the CPU's RDRAND, or else timing jitter (weaker; the boot log says so) |
+| Interrupts under any firmware | the local APIC set to "virtual wire" |
+| Device registers above RAM | mapped uncached at boot (`paging::map_mmio`) |
+| Switching off (`halt`) | ACPI S5, from the FADT and the DSDT's `\_S5` |
+
+`AEVORA_HW=vmware scripts/run.sh` runs QEMU with hardware like an ESXi VM (a q35 machine, AHCI, an e1000 card, the VMware display adapter, no virtio), and CI runs every self-test that way too, plus E1000E under UEFI.
+
+A real PC is likely to work too, as long as it still offers a PS/2 keyboard (most firmware emulates one for USB keyboards) and has a SATA disk and an Intel network card. VMXNET 3, NVMe and SCSI controllers are next.
 
 ## The shell
 

@@ -173,13 +173,13 @@ static FS: Mutex<Option<Fs>> = Mutex::new(None);
 
 fn read_block(n: u32) -> Result<Vec<u8>, Error> {
     let mut b = vec![0; BLOCK];
-    virtio::read_sectors(n as u64 * SECTORS_PER_BLOCK, &mut b).map_err(Error::Disk)?;
+    crate::block::read_sectors(n as u64 * SECTORS_PER_BLOCK, &mut b).map_err(Error::Disk)?;
     Ok(b)
 }
 
 fn write_block(n: u32, data: &[u8]) -> Result<(), Error> {
     debug_assert_eq!(data.len(), BLOCK);
-    virtio::write_sectors(n as u64 * SECTORS_PER_BLOCK, data).map_err(Error::Disk)
+    crate::block::write_sectors(n as u64 * SECTORS_PER_BLOCK, data).map_err(Error::Disk)
 }
 
 /// What's on the disk.
@@ -408,7 +408,7 @@ impl Fs {
 
 /// How many blocks fit on the disk (and in one bitmap block).
 fn disk_blocks() -> Result<u32, Error> {
-    let info = virtio::disk_info().ok_or(Error::Disk(virtio::Error::NoDevice))?;
+    let info = crate::block::info().ok_or(Error::Disk(virtio::Error::NoDevice))?;
     let usable = info.sectors.saturating_sub(RESERVED_TAIL_SECTORS) / SECTORS_PER_BLOCK;
     Ok(usable.min(BLOCK as u64 * 8) as u32)
 }

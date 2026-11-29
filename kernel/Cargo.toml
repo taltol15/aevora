@@ -1,6 +1,6 @@
 [package]
 name = "aevora-kernel"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 description = "Aevora Kernel: a small capability-based x86_64 kernel in Rust"
 publish = false
@@ -35,4 +35,4 @@ panic = "abort"
 [profile.release]
 panic = "abort"
 opt-level = 2
-debug = 1
+debug = 0

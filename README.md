@@ -4,7 +4,7 @@
 
 Aevora has no start menu. You press <kbd>⌘/Ctrl K</kbd> (or tap **Ask Aevora**) and say what you want. The OS opens things, restyles itself, arranges your windows, or builds a live UI *surface* for you on the spot. It works in English, Hebrew, or any other language your AI provider speaks.
 
-> Status: **1.1 "Ask"**. Milestones 1–4 are done: Core + OS shell; Aevora ID, Cloud and Sync; Aevora Store + app SDK; Aevora AI. Milestone 5 is under way: the Aevora Kernel, written in Rust, boots on BIOS and UEFI, runs programs in user mode with preemptive scheduling, keeps files on its own file system, talks to the network (DHCP, DNS, TCP, TLS), has resizable windows with real fonts and a text editor, folders, Aevora AI built in (Ctrl+K), and syncs files live with your Aevora ID. Aevora runs in any modern browser and installs as a PWA.
+> Status: **1.2 "Metal"**. Milestones 1–4 are done: Core + OS shell; Aevora ID, Cloud and Sync; Aevora Store + app SDK; Aevora AI. Milestone 5 is under way: the Aevora Kernel, written in Rust, boots on BIOS and UEFI, runs programs in user mode with preemptive scheduling, keeps files on its own file system, talks to the network (DHCP, DNS, TCP, TLS), has resizable windows with real fonts and a text editor, folders, Aevora AI built in (Ctrl+K), and syncs files live with your Aevora ID. Its ISO boots on VMware ESXi ([how](https://aevora-site-production.up.railway.app/kb/esxi/)). Aevora runs in any modern browser and installs as a PWA.
 
 | AI-generated surface | Aevora ID: link a device | Synced note on a phone |
 |---|---|---|

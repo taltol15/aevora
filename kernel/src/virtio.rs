@@ -214,6 +214,10 @@ unsafe impl Send for Rng {}
 static RNG: Mutex<Option<Rng>> = Mutex::new(None);
 
 /// Fill `out` (up to 4096 bytes) with random bytes from the device.
+pub fn has_rng() -> bool {
+    RNG.lock().is_some()
+}
+
 pub fn random(out: &mut [u8]) -> Result<(), Error> {
     if out.len() > PAGE_SIZE as usize {
         return Err(Error::TooBig);

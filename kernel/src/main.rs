@@ -10,10 +10,14 @@
 extern crate alloc;
 
 mod ai;
+mod ahci;
+mod acpi;
 mod arch;
+mod block;
 mod cap;
 mod cloud;
 mod console;
+mod e1000;
 mod elf;
 mod gfx;
 mod font;
@@ -23,9 +27,11 @@ mod keyboard;
 mod memory;
 mod mouse;
 mod net;
+mod nic;
 mod paging;
 mod pci;
 mod qemu;
+mod rng;
 mod rtc;
 mod sched;
 mod selftest;
@@ -43,7 +49,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use limine::request::{
     ExecutableFileRequest, FramebufferRequest, HhdmRequest, MemoryMapRequest, ModuleRequest, RequestsEndMarker,
-    RequestsStartMarker, StackSizeRequest,
+    RequestsStartMarker, RsdpRequest, StackSizeRequest,
 };
 use limine::BaseRevision;
 use spin::Mutex;
@@ -77,6 +83,10 @@ static EXECUTABLE: ExecutableFileRequest = ExecutableFileRequest::new();
 #[used]
 #[link_section = ".limine_requests"]
 static MODULES: ModuleRequest = ModuleRequest::new();
+/// ACPI tables (to power off).
+#[used]
+#[link_section = ".limine_requests"]
+static RSDP: RsdpRequest = RsdpRequest::new();
 #[used]
 #[link_section = ".limine_requests_end"]
 static REQUESTS_END: RequestsEndMarker = RequestsEndMarker::new();
@@ -95,7 +105,22 @@ extern "C" fn kmain() -> ! {
     paging::init();
     arch::init();
     pci::init();
-    let drivers = virtio::init();
+    if let Some(r) = RSDP.get_response() {
+        // Physical with base revision 3; older loaders gave an HHDM address.
+        let a = r.address() as u64;
+        acpi::init(if a >= hhdm { a - hhdm } else { a });
+    }
+    let mut drivers = virtio::init();
+    // Hardware other hypervisors and real PCs have.
+    let ahci_desc = if virtio::disk_info().is_none() { ahci::init() } else { None };
+    if let Some(d) = ahci_desc.as_deref() {
+        drivers.push(alloc::boxed::Box::leak(alloc::string::String::from(d).into_boxed_str()));
+    }
+    if crate::nic::mac().is_none() {
+        if let Some(d) = e1000::init() {
+            drivers.push(d);
+        }
+    }
 
     if let Some(fb) = FRAMEBUFFER.get_response().and_then(|r| r.framebuffers().next()) {
         if fb.bpp() == 32 {
@@ -130,6 +155,17 @@ extern "C" fn kmain() -> ! {
         }
     }
     kcolor!(color::DIM, "pci: {} devices · drivers: {}\n", pci::devices().len(), if drivers.is_empty() { "none".into() } else { drivers.join(", ") });
+    kcolor!(
+        color::DIM,
+        "cpu: interrupts via {} · random numbers from {} · {}{}\n",
+        if arch::apic_ready() { "APIC (virtual wire)" } else { "PIC" },
+        rng::source(),
+        if acpi::can_power_off() { "ACPI power off" } else { "no ACPI power off" },
+        if e1000::mac().is_some() && !e1000::link_up() { " · network cable unplugged?" } else { "" }
+    );
+    if block::init() == block::Kind::Ram {
+        kcolor!(color::WARN, "disk: no disk this kernel can drive (add a SATA disk to keep files); using 8 MiB of RAM until power-off\n");
+    }
     match fs::mount() {
         Ok(m) => {
             let what = match (m.formatted, m.upgraded) {
@@ -149,7 +185,7 @@ extern "C" fn kmain() -> ! {
         }
     }
     if arch::has_mouse() {
-        kcolor!(color::DIM, "input: PS/2 keyboard and mouse · windows: click Clock or Sketch in the top bar\n");
+        kcolor!(color::DIM, "input: PS/2 keyboard and mouse · Ctrl+K asks Aevora AI · programs in the top bar\n");
     }
     let programs = sched::programs();
     if !programs.is_empty() {

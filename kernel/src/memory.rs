@@ -143,6 +143,10 @@ pub fn allocate_frame() -> Option<Frame> {
     FRAMES.lock().as_mut()?.allocate()
 }
 
+pub fn hhdm_offset() -> u64 {
+    HHDM_OFFSET.load(Ordering::Relaxed)
+}
+
 pub fn allocate_contiguous(n: u64) -> Option<Frame> {
     FRAMES.lock().as_mut()?.allocate_contiguous(n)
 }

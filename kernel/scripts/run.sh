@@ -24,12 +24,23 @@ TLS=$(scripts/make-test-certs.sh target/tls)
 HTTPS="python3 scripts/test-https.py"
 # A stand-in for Aevora Cloud at 10.0.2.104, with one file already "on the web".
 printf '{"files": {"/Kernel/from-the-web.txt": {"content": "Written in Aevora OS.\\n", "modified": 1000}}}' > target/mock-cloud.json
-COMMON=(-m 256M -serial stdio -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04
-  -device virtio-rng-pci -drive "file=$DISK,if=virtio,format=raw"
-  # User-mode networking (DHCP, DNS, NAT). 10.0.2.100:80 answers with a test page.
-  # 10.0.2.101–103 are HTTPS test servers: good, wrong name, self-signed.
-  -netdev "user,id=n0,guestfwd=tcp:10.0.2.100:80-cmd:sh scripts/test-http.sh,guestfwd=tcp:10.0.2.101:443-cmd:$HTTPS $TLS/server.pem $TLS/server.key,guestfwd=tcp:10.0.2.102:443-cmd:$HTTPS $TLS/server.pem $TLS/server.key,guestfwd=tcp:10.0.2.103:443-cmd:$HTTPS $TLS/self.pem $TLS/self.key,guestfwd=tcp:10.0.2.104:80-cmd:python3 scripts/test-cloud.py target/mock-cloud.json"
-  -device virtio-net-pci,netdev=n0)
+NETDEV="user,id=n0,guestfwd=tcp:10.0.2.100:80-cmd:sh scripts/test-http.sh,guestfwd=tcp:10.0.2.101:443-cmd:$HTTPS $TLS/server.pem $TLS/server.key,guestfwd=tcp:10.0.2.102:443-cmd:$HTTPS $TLS/server.pem $TLS/server.key,guestfwd=tcp:10.0.2.103:443-cmd:$HTTPS $TLS/self.pem $TLS/self.key,guestfwd=tcp:10.0.2.104:80-cmd:python3 scripts/test-cloud.py target/mock-cloud.json"
+# AEVORA_HW=vmware: hardware like a VMware ESXi VM instead of virtio: a q35
+# machine (AHCI SATA disk), an e1000 network card, the VMware display
+# adapter, and no virtio-rng (random numbers come from RDRAND).
+# AEVORA_HW=vmware-e1000e: the same with the newer E1000E card.
+case "${AEVORA_HW:-virtio}" in
+  vmware|vmware-e1000e)
+    NIC=e1000; [ "${AEVORA_HW}" = "vmware-e1000e" ] && NIC=e1000e
+    DEVICES=(-machine q35 -cpu max -vga vmware
+      -drive "file=$DISK,if=none,format=raw,id=d0" -device ide-hd,drive=d0,bus=ide.0
+      -netdev "$NETDEV" -device "$NIC,netdev=n0") ;;
+  *)
+    DEVICES=(-device virtio-rng-pci -drive "file=$DISK,if=virtio,format=raw"
+      -netdev "$NETDEV" -device virtio-net-pci,netdev=n0) ;;
+esac
+COMMON=(-m 256M -serial stdio -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 "${DEVICES[@]}"
+)
 if [ "${AEVORA_UEFI:-0}" = "1" ]; then
   OVMF=""
   for f in /usr/share/ovmf/OVMF.fd /usr/share/OVMF/OVMF.fd /usr/share/qemu/OVMF.fd; do

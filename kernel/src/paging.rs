@@ -41,6 +41,47 @@ pub fn kernel_pml4() -> u64 {
     KERNEL_PML4.load(Ordering::Relaxed)
 }
 
+const NO_CACHE: u64 = (1 << 3) | (1 << 4); // PWT | PCD
+
+/// Make a device's registers (`size` bytes at physical `phys`) reachable,
+/// uncached, at HHDM + phys in the kernel's half of every address space.
+/// The bootloader maps RAM there but not device memory. Call at boot,
+/// before any process exists (their tables copy the kernel half).
+pub fn map_mmio(phys: u64, size: u64) -> Option<*mut u8> {
+    let hhdm = memory::hhdm_offset();
+    let start = phys & !(PAGE_SIZE - 1);
+    let end = (phys + size).div_ceil(PAGE_SIZE) * PAGE_SIZE;
+    let mut page = start;
+    'pages: while page < end {
+        let virt = hhdm + page;
+        let idx = AddressSpace::indices(virt);
+        let mut t = kernel_pml4();
+        for (level, &i) in idx[..3].iter().enumerate() {
+            let entry = table(t)[i];
+            if entry & PRESENT != 0 && entry & HUGE != 0 {
+                // Already covered by a large page (1 GiB or 2 MiB).
+                let span = if level == 1 { 1u64 << 30 } else { 1u64 << 21 };
+                page = (page & !(span - 1)) + span;
+                continue 'pages;
+            }
+            t = if entry & PRESENT != 0 {
+                entry & ADDR_MASK
+            } else {
+                let f = memory::allocate_frame()?;
+                table(t)[i] = f.phys | PRESENT | WRITABLE;
+                f.phys
+            };
+        }
+        let leaf = &mut table(t)[idx[3]];
+        if *leaf & PRESENT == 0 {
+            *leaf = page | PRESENT | WRITABLE | NO_CACHE;
+            unsafe { asm!("invlpg [{}]", in(reg) virt, options(nostack, preserves_flags)) };
+        }
+        page += PAGE_SIZE;
+    }
+    Some((hhdm + phys) as *mut u8)
+}
+
 fn table(phys: u64) -> &'static mut [u64; 512] {
     unsafe { &mut *(Frame { phys }.as_mut_ptr() as *mut [u64; 512]) }
 }
@@ -81,7 +122,7 @@ impl AddressSpace {
         Ok(f)
     }
 
-    fn indices(vaddr: u64) -> [usize; 4] {
+    pub(crate) fn indices(vaddr: u64) -> [usize; 4] {
         [(vaddr >> 39) as usize & 511, (vaddr >> 30) as usize & 511, (vaddr >> 21) as usize & 511, (vaddr >> 12) as usize & 511]
     }
 

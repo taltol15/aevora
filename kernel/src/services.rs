@@ -61,7 +61,7 @@ pub fn random_task() -> Task {
     serve("random", &RANDOM, |req| {
         let n = core::str::from_utf8(req).ok().and_then(|s| s.trim().parse::<usize>().ok()).unwrap_or(0).min(256);
         let mut out = alloc::vec![0; n];
-        match crate::virtio::random(&mut out) {
+        match crate::rng::fill(&mut out) {
             Ok(()) => out,
             Err(_) => alloc::vec::Vec::new(),
         }
@@ -140,7 +140,7 @@ async fn net_request(req: alloc::vec::Vec<u8>) -> alloc::vec::Vec<u8> {
         "info" => match (net::mac(), net::config()) {
             (None, _) => Err(net::Error::NoCard),
             (Some(mac), cfg) => {
-                let (tx, rx) = crate::virtio::net_counters();
+                let (tx, rx) = crate::nic::counters();
                 let mut s = format!("mac {}\n", net::format_mac(mac));
                 if let Some(c) = cfg {
                     s += &format!("ip {}\nmask {}\ngateway {}\ndns {}\n", net::format_ip(c.ip), net::format_ip(c.mask), net::format_ip(c.gateway), net::format_ip(c.dns));
@@ -319,20 +319,20 @@ pub fn disk_task() -> Task {
         let cmd = parts.next().unwrap_or("");
         let sector = parts.next().and_then(|s| s.parse::<u64>().ok());
         let result: Result<alloc::vec::Vec<u8>, crate::virtio::Error> = match (cmd, sector) {
-            ("info", _) => match crate::virtio::disk_info() {
+            ("info", _) => match crate::block::info() {
                 Some(d) => Ok(format!("{} sectors ({} KiB){}", d.sectors, d.sectors / 2, if d.read_only { ", read-only" } else { "" }).into_bytes()),
                 None => Err(crate::virtio::Error::NoDevice),
             },
             ("read", Some(s)) => {
                 let mut buf = alloc::vec![0; crate::virtio::SECTOR];
-                crate::virtio::read_sectors(s, &mut buf).map(|_| buf)
+                crate::block::read_sectors(s, &mut buf).map(|_| buf)
             }
             ("write", Some(s)) => {
                 let mut buf = alloc::vec![0; crate::virtio::SECTOR];
                 let body = parts.next().unwrap_or("").as_bytes();
                 let n = body.len().min(buf.len());
                 buf[..n].copy_from_slice(&body[..n]);
-                crate::virtio::write_sectors(s, &buf).map(|_| b"ok".to_vec())
+                crate::block::write_sectors(s, &buf).map(|_| b"ok".to_vec())
             }
             _ => Ok(b"error: requests are info, read <sector>, write <sector> <text>".to_vec()),
         };

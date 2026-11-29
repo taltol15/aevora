@@ -4,6 +4,15 @@ description: What's new in each version of Aevora.
 ---
 # Changelog
 
+## 1.2 “Metal”
+- **Runs on VMware ESXi.** New drivers for the hardware VMs and most PCs have: SATA disks (AHCI), Intel E1000 and E1000E network cards, and the VMware display. See [Run the Aevora Kernel on VMware ESXi](/kb/esxi/).
+- **Works on more firmware.** Interrupts are set up through the local APIC, so they arrive even when the firmware leaves things differently than QEMU does.
+- **`halt` switches the machine off** through ACPI, on VMware, real PCs and QEMU.
+- **Random numbers without virtio**: from the CPU's RDRAND, or as a last resort from timing jitter (the kernel says when).
+- No disk it can drive? The kernel uses 8 MiB of memory instead, so files, the cloud link and Aevora AI still work until it's switched off.
+- A smaller ISO (about 8 MB), built by CI on every change.
+- The self-tests now also run on VMware-like hardware and with an E1000E card under UEFI: 29 tests in four setups.
+
 ## 1.1 “Ask”
 - **Aevora AI in the kernel.** Press Ctrl+K anywhere and ask. It answers, and it can do things for you: open a program, save a note, look through your files, check the system. Whatever it did is listed with the answer. It uses your Aevora ID's AI allowance; no key needed.
 - **Folders.** The kernel's disk has folders now: `cd`, `mkdir`, `ls`, and names with spaces. Disks from earlier versions are upgraded automatically, with every file kept.

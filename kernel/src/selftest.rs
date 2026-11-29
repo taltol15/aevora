@@ -289,8 +289,8 @@ fn real_time_clock() -> TestResult {
 
 fn entropy_driver() -> TestResult {
     let (mut a, mut b) = ([0u8; 64], [0u8; 64]);
-    crate::virtio::random(&mut a).map_err(|e| format!("virtio-rng: {e}"))?;
-    crate::virtio::random(&mut b).map_err(|e| format!("virtio-rng: {e}"))?;
+    crate::rng::fill(&mut a).map_err(|e| format!("random: {e}"))?;
+    crate::rng::fill(&mut b).map_err(|e| format!("random: {e}"))?;
     check!(a != b && a.iter().any(|&x| x != 0), "the device returned the same bytes twice");
     // And from user mode, through the entropy service.
     let pid = start("dice", sched::standard_caps())?;
@@ -302,19 +302,19 @@ fn entropy_driver() -> TestResult {
 }
 
 fn block_driver() -> TestResult {
-    let info = crate::virtio::disk_info().ok_or("no virtio disk")?;
+    let info = crate::block::info().ok_or("no disk")?;
     check!(info.sectors == 8192, "disk has {} sectors, expected 8192 (4 MiB)", info.sectors);
     let mut s0 = [0u8; 512];
-    crate::virtio::read_sectors(0, &mut s0).map_err(|e| format!("read: {e}"))?;
+    crate::block::read_sectors(0, &mut s0).map_err(|e| format!("read: {e}"))?;
     check!(s0.starts_with(b"AEVORAFS"), "the blank disk was formatted at boot");
     // The last sectors are left to raw use.
     let tail = info.sectors - crate::fs::RESERVED_TAIL_SECTORS;
     let pattern: Vec<u8> = (0..1024u32).map(|i| (i * 7 + 3) as u8).collect();
-    crate::virtio::write_sectors(tail, &pattern).map_err(|e| format!("write: {e}"))?;
+    crate::block::write_sectors(tail, &pattern).map_err(|e| format!("write: {e}"))?;
     let mut back = [0u8; 1024];
-    crate::virtio::read_sectors(tail, &mut back).map_err(|e| format!("read back: {e}"))?;
+    crate::block::read_sectors(tail, &mut back).map_err(|e| format!("read back: {e}"))?;
     check!(back[..] == pattern[..], "two sectors written and read back");
-    check!(crate::virtio::read_sectors(info.sectors, &mut s0) == Err(crate::virtio::Error::OutOfRange), "reads past the end are refused");
+    check!(crate::block::read_sectors(info.sectors, &mut s0) == Err(crate::virtio::Error::OutOfRange), "reads past the end are refused");
     Ok(())
 }
 
@@ -656,6 +656,8 @@ fn editor() -> TestResult {
     wm::key(id, Key::Ctrl('s'));
     drive(200, || fs::read("untitled-1.txt").is_ok_and(|d| d == b"hello"));
     check!(fs::read("untitled-1.txt").ok().as_deref() == Some(&b"hello"[..]), "typed text saved with Ctrl+S (files.write)");
+    // The new title follows the save as a separate message: wait for it too.
+    drive(200, || title(id) == "Edit — untitled-1.txt");
     check!(title(id) == "Edit — untitled-1.txt", "no longer marked unsaved: {:?}", title(id));
 
     // The file changes elsewhere (e.g. live sync): the editor shows the new version.

@@ -171,7 +171,7 @@ pub fn parse_frame(buf: &[u8]) -> Option<Result<(bool, u8, Vec<u8>, usize), Erro
 
 fn random_bytes<const N: usize>() -> [u8; N] {
     let mut b = [0u8; N];
-    if crate::virtio::random(&mut b).is_err() {
+    if crate::rng::fill(&mut b).is_err() {
         let t = crate::arch::ticks();
         for (i, x) in b.iter_mut().enumerate() {
             *x = (t.wrapping_mul(0x9E3779B97F4A7C15).rotate_left(i as u32 * 7) >> 24) as u8;

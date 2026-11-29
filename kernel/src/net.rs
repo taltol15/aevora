@@ -150,7 +150,7 @@ static NEXT_PORT: AtomicU16 = AtomicU16::new(49152);
 
 /// Set up the stack if there's a network card. Returns its MAC.
 pub fn init() -> Option<Mac> {
-    let mac = virtio::net_mac()?;
+    let mac = crate::nic::mac()?;
     *IFACE.lock() = Some(Iface { mac, cfg: None, arp: BTreeMap::new(), udp: BTreeMap::new(), pongs: Vec::new(), tcp: BTreeMap::new(), ip_id: 1 });
     Some(mac)
 }
@@ -173,7 +173,7 @@ fn ephemeral_port() -> u16 {
 
 fn random_u32() -> u32 {
     let mut b = [0u8; 4];
-    if virtio::random(&mut b).is_err() {
+    if crate::rng::fill(&mut b).is_err() {
         let t = arch::ticks() as u32;
         return t.wrapping_mul(2_654_435_761) ^ 0xae0f_a11a;
     }
@@ -303,7 +303,7 @@ fn tcp_segment(src: Ip, dst: Ip, t: &Tcb, seq: u32, flags: u8, data: &[u8]) -> V
 // ── Sending ────────────────────────────────────────────────────────────────
 
 fn send_frame(frame: &[u8]) -> Result<(), Error> {
-    virtio::net_send(frame).map_err(Error::Device)
+    crate::nic::send(frame).map_err(Error::Device)
 }
 
 impl Iface {
@@ -337,7 +337,7 @@ impl Iface {
 
 /// Handle everything the card has received so far.
 fn pump(i: &mut Iface) {
-    while let Some(frame) = virtio::net_recv() {
+    while let Some(frame) = crate::nic::recv() {
         handle_frame(i, &frame);
     }
 }

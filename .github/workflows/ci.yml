@@ -52,3 +52,14 @@ jobs:
         run: scripts/run.sh selftest
       - name: Self-tests on UEFI
         run: AEVORA_UEFI=1 scripts/run.sh selftest
+      - name: Self-tests on VMware-like hardware (q35, AHCI, e1000, VMware display, no virtio)
+        run: AEVORA_HW=vmware scripts/run.sh selftest
+      - name: Self-tests with an E1000E card under UEFI
+        run: AEVORA_HW=vmware-e1000e AEVORA_UEFI=1 scripts/run.sh selftest
+      - name: Bootable ISO
+        run: scripts/build-iso.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aevora-kernel-iso
+          path: kernel/target/aevora.iso
+          if-no-files-found: error
