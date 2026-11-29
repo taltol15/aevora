@@ -160,6 +160,16 @@ impl CapSpace {
         h
     }
 
+    /// Put a capability at a chosen handle number (for fixed conventions).
+    pub fn insert_at(&mut self, h: Handle, cap: Capability) -> bool {
+        if self.slots.contains_key(&h) {
+            return false;
+        }
+        self.slots.insert(h, cap);
+        self.next = self.next.max(h + 1);
+        true
+    }
+
     fn get(&self, h: Handle, needed: Rights) -> Result<&Capability, CapError> {
         let cap = self.slots.get(&h).ok_or(CapError::InvalidHandle)?;
         if !cap.rights.contains(needed) {

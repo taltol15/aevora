@@ -63,6 +63,47 @@ def reply(status, body, content_type="application/json", chunked=False):
     os.write(1, out)
 
 
+# ── A stand-in model behind the Aevora AI relay ─────────────────────────
+# Scripted answers, but it checks requests the way the real API would.
+
+def ai(req):
+    def bad(msg):
+        return reply(400, {"type": "error", "error": {"type": "invalid_request_error", "message": msg}})
+    if req.get("model") not in ("aevora-smart", "aevora-fast") or req.get("stream"):
+        return bad("model must be an Aevora tier, without streaming")
+    names = {t.get("name") for t in req.get("tools", [])}
+    if not {"open_program", "write_file", "read_file", "list_files", "system_info"} <= names:
+        return bad("expected the kernel's tools")
+    msgs = req.get("messages", [])
+    last = msgs[-1]
+    blocks = last["content"] if isinstance(last["content"], list) else [{"type": "text", "text": last["content"]}]
+    results = [b for b in blocks if b.get("type") == "tool_result"]
+    if results:
+        # The turn that asked for the tools must come back unchanged, thinking included.
+        prev = msgs[-2]["content"]
+        if not any(b.get("type") == "thinking" and b.get("signature") == "mock-sig" for b in prev):
+            return bad("the assistant turn (with its thinking block) wasn't passed back")
+        summary = "; ".join(("error: " if r.get("is_error") else "") + str(r.get("content"))[:80] for r in results)
+        return reply(200, {"type": "message", "role": "assistant", "content": [{"type": "text", "text": "Done. " + summary}],
+                           "stop_reason": "end_turn", "usage": {"input_tokens": 10, "output_tokens": 5}})
+    q = " ".join(b.get("text", "") for b in blocks).lower()
+    tool = None
+    if "clock" in q:
+        tool = ("open_program", {"name": "clock"})
+    elif "note" in q:
+        tool = ("write_file", {"path": "notes/from-ai.txt", "content": "Remember to water the plants."})
+    elif "secret" in q:
+        tool = ("read_file", {"path": ".cloud"})
+    if tool:
+        content = [{"type": "thinking", "thinking": "", "signature": "mock-sig"}, {"type": "text", "text": "On it."},
+                   {"type": "tool_use", "id": "toolu_1", "name": tool[0], "input": tool[1]}]
+        return reply(200, {"type": "message", "role": "assistant", "content": content, "stop_reason": "tool_use",
+                           "usage": {"input_tokens": 10, "output_tokens": 5}})
+    history = sum(1 for m in msgs if m["role"] == "assistant")
+    return reply(200, {"type": "message", "role": "assistant", "content": [{"type": "text", "text": f"Hello from the stand-in model ({history} earlier answers)."}],
+                       "stop_reason": "end_turn", "usage": {"input_tokens": 10, "output_tokens": 5}})
+
+
 # ── Live files over a WebSocket ──────────────────────────────────────────
 # Like the real cloud: a snapshot of /Kernel, then puts and deletes. To let
 # the self-test see both directions, every file the kernel puts comes back
@@ -152,6 +193,8 @@ def main():
         return reply(200, {"token": TOKEN, "user": {"id": "u1", "name": "Tal", "role": "owner"}})
     if headers.get("authorization") != f"Bearer {TOKEN}" or state.get("signed_out"):
         return reply(401, {"error": "Sign in required"})
+    if method == "POST" and url.path == "/api/ai/aevora/v1/messages":
+        return ai(json.loads(body or b"{}"))
     if url.path == "/api/files/live":
         return live(headers, state, parse_qs(url.query).get("folder", ["/"])[0])
     path = unquote(parse_qs(url.query).get("path", [""])[0])

@@ -31,6 +31,7 @@ const HELP: &[(&str, &str)] = &[
     ("cat <file>", "show a file (\"quote\" names with spaces)"),
     ("write <file> <text>", "create or replace a file"),
     ("rm <path>", "delete a file or an empty folder"),
+    ("ask <anything>", "Aevora AI: answers, opens programs, writes files (ask /new forgets)"),
     ("cloud …", "Aevora Cloud: link <code>, status, live on|off, ls, get, put, sync, unlink"),
     ("disk [read|write <s> <text>]", "the raw disk: info, or one sector"),
     ("net", "network card and address"),
@@ -104,6 +105,7 @@ pub struct Services {
     pub files: Handle,
     pub net: Handle,
     pub cloud: Handle,
+    pub ai: Handle,
 }
 
 pub async fn run(caps: Arc<Mutex<CapSpace>>, svc: Services) {
@@ -339,6 +341,26 @@ async fn execute(cmd: &str, caps: &Arc<Mutex<CapSpace>>, svc: Services, cwd: &mu
                     }
                 }
                 _ => kcolor!(color::DIM, "  done\n"),
+            }
+        }
+        "ask" => {
+            if args.is_empty() {
+                kcolor!(color::WARN, "  usage: ask <anything>, e.g. ask open the clock\n");
+                return;
+            }
+            kcolor!(color::DIM, "  ◆ thinking…\n");
+            let Some(reply) = ask(caps, svc.ai, args.join(" ").as_bytes()).await else { return };
+            let (status, body) = reply.split_first().unwrap_or((&1, &[]));
+            let text = String::from_utf8_lossy(body);
+            if *status != 0 {
+                kcolor!(color::BAD, "  {text}\n");
+                return;
+            }
+            for line in text.lines() {
+                match line.strip_prefix("> ") {
+                    Some(action) => kcolor!(color::GOOD, "  ✓ {action}\n"),
+                    None => kcolor!(color::ACCENT, "  {line}\n"),
+                }
             }
         }
         "cloud" => {

@@ -49,7 +49,7 @@ pub const MONO_W: i32 = 9;
 pub const MONO_H: i32 = 20;
 const TERMINAL_ID: u32 = 1;
 /// Programs in the top bar's launcher.
-const LAUNCHERS: [&str; 4] = ["Terminal", "Edit", "Clock", "Sketch"];
+const LAUNCHERS: [&str; 5] = ["Terminal", "Ask", "Edit", "Clock", "Sketch"];
 
 pub struct Framebuffer {
     pub ptr: *mut u8,
@@ -125,6 +125,8 @@ pub struct Wm {
     caps: CapSpace,
     requests: Handle,
     next_id: u32,
+    /// A program to start on the next step (from a shortcut).
+    pending_launch: Option<&'static str>,
 }
 
 static WM: Mutex<Option<Wm>> = Mutex::new(None);
@@ -165,6 +167,7 @@ pub fn init(fb: Framebuffer) {
         caps,
         requests,
         next_id: TERMINAL_ID + 1,
+        pending_launch: None,
     };
     wm.term.take_dirty();
     wm.flush();
@@ -261,7 +264,7 @@ impl Wm {
         s.diamond(22, BAR_H / 2, 10, color::ACCENT, 0xc2a0ff, clip);
         font::draw(s, 40, 9, "Aevora", Face::Ui, 17, color::TEXT, clip);
         for (r, name) in launchers.iter().zip(LAUNCHERS) {
-            s.fill(*r, 0x1d2148, clip);
+            s.fill(*r, if name == "Ask" { 0x5a68e8 } else { 0x1d2148 }, clip);
             font::draw(s, r.x + 12, r.y + 5, name, Face::Ui, UI_SIZE, color::TEXT, clip);
         }
         let status_w = font::width(Face::Ui, &self.status, UI_SIZE);
@@ -383,6 +386,7 @@ impl Wm {
                     self.raise(TERMINAL_ID);
                     None
                 }
+                "Ask" => Some("ask"),
                 "Edit" => Some("edit"),
                 "Clock" => Some("clock"),
                 _ => Some("sketch"),
@@ -654,6 +658,11 @@ pub fn set_status(s: &str) {
 /// (otherwise it's for the Terminal).
 pub fn deliver_key(key: Key) -> bool {
     with(|wm| {
+        // Ctrl+K anywhere: ask Aevora AI.
+        if key == Key::Ctrl('k') {
+            wm.pending_launch = Some("ask");
+            return true;
+        }
         if wm.focus == TERMINAL_ID {
             return false;
         }
@@ -683,7 +692,7 @@ pub fn deliver_key(key: Key) -> bool {
 /// program the user asked to launch.
 pub fn step() -> Option<&'static str> {
     with(|wm| {
-        let mut launch = None;
+        let mut launch = wm.pending_launch.take();
         while let Some(b) = crate::arch::MOUSE_BYTES.pop() {
             if let Some(p) = wm.decoder.feed(b) {
                 launch = wm.on_packet(p).or(launch);

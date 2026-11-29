@@ -9,6 +9,7 @@
 
 extern crate alloc;
 
+mod ai;
 mod arch;
 mod cap;
 mod cloud;
@@ -182,6 +183,7 @@ fn start_system() -> ! {
             files: s.insert(Capability { object: Object::Channel(services::FILES.clone()), rights: client }),
             net: s.insert(Capability { object: Object::Channel(services::NET.clone()), rights: client }),
             cloud: s.insert(Capability { object: Object::Channel(services::CLOUD.clone()), rights: client }),
+            ai: s.insert(Capability { object: Object::Channel(services::AI.clone()), rights: client }),
         }
     };
 
@@ -193,6 +195,7 @@ fn start_system() -> ! {
     executor.add(services::files_ro_task());
     executor.add(services::net_task());
     executor.add(services::cloud_task());
+    executor.add(services::ai_task());
     executor.add(Task::new("cloud-live", Arc::new(Mutex::new(CapSpace::new())), cloud::live_task()));
     executor.add(Task::new("windows", Arc::new(Mutex::new(CapSpace::new())), wm::run()));
     executor.add(Task::new("statusbar", Arc::new(Mutex::new(CapSpace::new())), status_bar()));

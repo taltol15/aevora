@@ -487,6 +487,11 @@ pub async fn live_task() {
     }
 }
 
+/// The server and session token, for other kernel services (Aevora AI).
+pub fn credentials() -> Option<(String, String)> {
+    session().ok().map(|s| (s.server, s.token))
+}
+
 /// The server this machine is linked to, if any.
 pub fn linked_server() -> Option<String> {
     session().ok().map(|s| s.server)

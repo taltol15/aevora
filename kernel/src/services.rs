@@ -27,6 +27,9 @@ pub static NET: Lazy<Arc<Channel>> = Lazy::new(|| Channel::new("net", 16));
 /// `get <path> [name]`, `put <name> [path]`, `sync`. Only the shell holds it.
 pub static CLOUD: Lazy<Arc<Channel>> = Lazy::new(|| Channel::new("cloud", 8));
 
+/// Aevora AI: a question in, `> action` lines and the answer out (status byte first).
+pub static AI: Lazy<Arc<Channel>> = Lazy::new(|| Channel::new("ai", 8));
+
 /// The disk driver's request channel. Requests: `info`, `read <sector>`, `write <sector> <text>`.
 pub static DISK: Lazy<Arc<Channel>> = Lazy::new(|| Channel::new("disk", 32));
 
@@ -251,6 +254,41 @@ pub fn cloud_task() -> Task {
             let answer = cloud_request(data).await;
             let mut s = space.lock();
             let _ = s.send(reply, &answer, &[]);
+            let _ = s.close(reply);
+        }
+    })
+}
+
+/// The Aevora AI service.
+pub fn ai_task() -> Task {
+    let caps = Arc::new(Mutex::new(CapSpace::new()));
+    let requests = caps.lock().insert(Capability { object: Object::Channel(AI.clone()), rights: Rights::READ });
+    let space = caps.clone();
+    Task::new("ai", caps, async move {
+        loop {
+            let (data, handles) = task::until_ok(|| space.lock().recv(requests)).await;
+            let Some(&reply) = handles.first() else { continue };
+            let question = alloc::string::String::from_utf8_lossy(&data).trim().to_string();
+            let mut out = alloc::vec![0u8];
+            if question == "/new" {
+                crate::ai::forget();
+                out.extend_from_slice(b"starting a new conversation");
+            } else {
+                match crate::ai::ask(question).await {
+                    Ok(a) => {
+                        for act in a.actions {
+                            out.extend_from_slice(format!("> {act}\n").as_bytes());
+                        }
+                        out.extend_from_slice(a.text.as_bytes());
+                    }
+                    Err(e) => {
+                        out[0] = 1;
+                        out.extend_from_slice(format!("{e}").as_bytes());
+                    }
+                }
+            }
+            let mut s = space.lock();
+            let _ = s.send(reply, &out, &[]);
             let _ = s.close(reply);
         }
     })

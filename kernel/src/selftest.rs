@@ -540,6 +540,48 @@ fn cloud() -> TestResult {
     Ok(())
 }
 
+fn aevora_ai() -> TestResult {
+    use crate::{ai, cloud, fs, wm};
+    let ask = |q: &str| crate::task::block_on(ai::ask(q.into()), 1500).ok_or_else(|| String::from("timed out"));
+    check!(matches!(ask("hello")?, Err(ai::Error::NotLinked)), "not linked: no AI");
+    crate::task::block_on(cloud::link("TEST-CODE", Some("http://10.0.2.104")), 600).ok_or("link timed out")?.map_err(|e| format!("link: {e}"))?;
+    cloud::set_live(false).map_err(|e| format!("{e}"))?;
+    ai::forget();
+
+    let a = ask("hello")?.map_err(|e| format!("{e}"))?;
+    check!(a.text == "Hello from the stand-in model (0 earlier answers)." && a.actions.is_empty(), "a plain answer: {:?}", a.text);
+    let a = ask("and again")?.map_err(|e| format!("{e}"))?;
+    check!(a.text.contains("(1 earlier answers)"), "follow-ups carry the conversation: {:?}", a.text);
+
+    // A tool: the model asks to open the clock; the kernel does it.
+    let a = ask("open the clock please")?.map_err(|e| format!("{e}"))?;
+    check!(a.actions == ["opened clock"], "the kernel opened it: {:?}", a.actions);
+    check!(a.text.starts_with("Done. clock is open"), "and the model heard back: {:?}", a.text);
+    if wm::available() {
+        drive(300, || wm::app_windows().iter().any(|(_, t)| t == "Clock"));
+        check!(wm::app_windows().iter().any(|(_, t)| t == "Clock"), "a Clock window appeared");
+    }
+    for p in sched::list() {
+        if p.name == "clock" {
+            sched::kill(p.pid);
+            let _ = finished(p.pid);
+        }
+    }
+
+    let a = ask("save a note for me")?.map_err(|e| format!("{e}"))?;
+    check!(a.actions == ["saved notes/from-ai.txt"], "{:?}", a.actions);
+    check!(fs::read("notes/from-ai.txt").ok().as_deref() == Some(&b"Remember to water the plants."[..]), "the note is on the disk, in a folder");
+
+    // The model can't reach the kernel's private files.
+    let a = ask("read me the secret")?.map_err(|e| format!("{e}"))?;
+    check!(a.text.contains("error: that file is private") && !a.text.contains("aev_"), "private files stay private: {:?}", a.text);
+
+    let _ = fs::delete("notes/from-ai.txt");
+    ai::forget();
+    crate::task::block_on(async { cloud::unlink().await.map(|_| ()) }, 600);
+    Ok(())
+}
+
 fn mouse_packets() -> TestResult {
     use crate::mouse::{Decoder, Packet};
     let mut d = Decoder::default();
@@ -677,6 +719,7 @@ const TESTS: &[(&str, fn() -> TestResult)] = &[
     ("HTTP responses", http_parsing),
     ("WebSocket handshake and frames", websocket_codec),
     ("Aevora Cloud: link, sync, live sync, unlink", cloud),
+    ("Aevora AI: answers, tools, privacy", aevora_ai),
     ("mouse packets", mouse_packets),
     ("windows: draw, click, move, close", windows),
     ("text editor (files.write)", editor),

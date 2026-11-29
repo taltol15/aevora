@@ -200,7 +200,11 @@ pub fn standard_caps() -> CapSpace {
 
 /// Extra permissions some programs get, like app permissions in Aevora OS.
 /// Everything else gets the standard handles, and `snoop` gets none.
-pub const PERMISSIONS: &[(&str, &str)] = &[("edit", "files.write: handle 6, read and write files"), ("snoop", "none at all (the untrusted demo)")];
+pub const PERMISSIONS: &[(&str, &str)] = &[
+    ("edit", "files.write: handle 6, read and write files"),
+    ("ask", "ai: handle 7, Aevora AI (it can open programs and write files for you)"),
+    ("snoop", "none at all (the untrusted demo)"),
+];
 
 /// The handles a program starts with, by the table above.
 pub fn caps_for(program: &str) -> CapSpace {
@@ -212,6 +216,14 @@ pub fn caps_for(program: &str) -> CapSpace {
                 object: Object::Channel(services::FILES.clone()),
                 rights: Rights::WRITE | Rights::TRANSFER | Rights::DUPLICATE,
             });
+            caps
+        }
+        "ask" => {
+            let mut caps = standard_caps();
+            caps.insert_at(
+                7,
+                Capability { object: Object::Channel(services::AI.clone()), rights: Rights::WRITE | Rights::TRANSFER | Rights::DUPLICATE },
+            );
             caps
         }
         _ => standard_caps(),
