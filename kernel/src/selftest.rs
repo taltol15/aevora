@@ -350,6 +350,57 @@ fn file_system() -> TestResult {
     Ok(())
 }
 
+fn folders() -> TestResult {
+    use crate::fs::{self, Error};
+    let e = |e: Error| format!("{e}");
+    fs::write("projects/aevora/plan.txt", b"ship folders").map_err(e)?;
+    fs::mkdir("projects/empty").map_err(e)?;
+    let top = fs::list_dir("").map_err(e)?;
+    check!(top.iter().any(|d| d.name == "projects" && d.is_dir), "the top shows the folder (implied by a file)");
+    let inside = fs::list_dir("projects").map_err(e)?;
+    check!(inside.len() == 2 && inside.iter().all(|d| d.is_dir), "projects holds two folders: {:?}", inside);
+    check!(fs::read("projects/aevora/plan.txt").map_err(e)? == b"ship folders", "a file deep down reads back");
+    check!(fs::list().map_err(e)?.iter().any(|f| f.name == "projects/aevora/plan.txt"), "listed with its whole path");
+
+    // Rules.
+    check!(fs::delete("projects") == Err(Error::NotEmpty), "a folder with things in it isn't deleted");
+    check!(fs::write("projects", b"x") == Err(Error::IsADirectory), "a file can't replace a folder");
+    check!(fs::write("projects/aevora/plan.txt/x", b"x") == Err(Error::NotADirectory), "a file isn't a folder");
+    check!(fs::read("projects") == Err(Error::IsADirectory), "reading a folder says so");
+    for bad in ["../x", "a/../b", "a//b", " lead", "a/./b"] {
+        check!(fs::write(bad, b"x") == Err(Error::BadName), "refused: {bad:?}");
+    }
+    check!(fs::write("Notes/Welcome to Aevora.md", b"spaces are fine").is_ok(), "names with spaces (as Aevora OS makes them)");
+
+    // Empty folders go away when asked; implied ones when their files go.
+    fs::delete("projects/empty").map_err(e)?;
+    fs::delete("projects/aevora/plan.txt").map_err(e)?;
+    check!(fs::list_dir("projects") == Err(Error::NotFound), "nothing left, so no folder");
+    fs::delete("Notes/Welcome to Aevora.md").map_err(e)?;
+    // Everything is on the disk.
+    fs::write("a/b/c.txt", b"deep").map_err(e)?;
+    fs::remount().map_err(e)?;
+    check!(fs::read("a/b/c.txt").map_err(e)? == b"deep", "folders survive a remount");
+    fs::delete("a/b/c.txt").map_err(e)?;
+    Ok(())
+}
+
+fn upgrade_from_v1() -> TestResult {
+    use crate::fs;
+    // A disk as 0.7–1.0 wrote it: flat names, the old layout.
+    let big: Vec<u8> = (0..9000u32).map(|i| (i % 253) as u8).collect();
+    fs::write_v1_for_test(&[("welcome.txt", b"Welcome to AevFS, the Aevora Kernel's file system.\n"), ("big.bin", &big), (".cloud", b"secret")])
+        .map_err(|e| format!("{e}"))?;
+    let m = fs::mount().map_err(|e| format!("{e}"))?;
+    check!(m.upgraded == Some(3), "the old disk was upgraded with its 3 files: {:?}", m.upgraded);
+    check!(fs::read("big.bin").map_err(|e| format!("{e}"))? == big, "a 3-block file came across intact");
+    check!(fs::read(".cloud").map_err(|e| format!("{e}"))? == b"secret", "private files too");
+    check!(fs::mount().map_err(|e| format!("{e}"))?.upgraded.is_none(), "and it's version 2 now");
+    let _ = fs::delete("big.bin");
+    let _ = fs::delete(".cloud");
+    Ok(())
+}
+
 fn files_from_user_mode() -> TestResult {
     let pid = start("files", sched::standard_caps())?;
     let mut ex = Executor::new();
@@ -446,10 +497,16 @@ fn cloud() -> TestResult {
     fs::write("from-kernel.txt", b"made on the kernel\n").map_err(|e| format!("{e}"))?;
     let report = crate::task::block_on(cloud::sync(), 3000).ok_or("sync timed out")?.map_err(|e| format!("sync: {e}"))?;
     check!(report.uploaded.iter().any(|n| n == "from-kernel.txt"), "the kernel's file went up");
-    check!(report.downloaded.iter().any(|n| n == "from-the-web.txt"), "the web's file came down");
-    check!(fs::read("from-the-web.txt").map_err(|e| format!("{e}"))? == b"Written in Aevora OS.\n", "with its content");
+    check!(report.downloaded.iter().any(|n| n == "Kernel/from-the-web.txt"), "the web's file came down, into its folder: {:?}", report.downloaded);
+    check!(fs::read("Kernel/from-the-web.txt").map_err(|e| format!("{e}"))? == b"Written in Aevora OS.\n", "with its content");
     let listing = crate::task::block_on(cloud::list(), 600).ok_or("ls timed out")?.map_err(|e| format!("{e}"))?;
-    check!(listing.iter().any(|f| f.path == "/Kernel/from-kernel.txt" && f.size == 19), "the cloud lists it (chunked answer)");
+    check!(listing.iter().any(|f| f.path == "/from-kernel.txt" && f.size == 19), "the cloud lists it (chunked answer)");
+    // Folders travel too.
+    fs::write("notes/deep/plan.txt", b"in a folder").map_err(|e| format!("{e}"))?;
+    let r = crate::task::block_on(cloud::sync(), 3000).ok_or("sync timed out")?.map_err(|e| format!("{e}"))?;
+    check!(r.uploaded.iter().any(|n| n == "notes/deep/plan.txt"), "a file in a folder went up: {:?}", r.uploaded);
+    let listing = crate::task::block_on(cloud::list(), 600).ok_or("ls timed out")?.map_err(|e| format!("{e}"))?;
+    check!(listing.iter().any(|f| f.path == "/notes/deep/plan.txt"), "under the same path in the cloud");
     let again = crate::task::block_on(cloud::sync(), 3000).ok_or("sync timed out")?.map_err(|e| format!("{e}"))?;
     check!(again.uploaded.is_empty() && again.downloaded.is_empty(), "a second sync has nothing to do");
 
@@ -477,7 +534,7 @@ fn cloud() -> TestResult {
 
     run(alloc::boxed::Box::pin(async { cloud::unlink().await.map(|_| String::new()) }))?;
     check!(fs::read(".cloud").is_err(), "unlink forgets the session");
-    for f in ["from-kernel.txt", "from-the-web.txt", "welcome.txt"] {
+    for f in ["from-kernel.txt", "Kernel/from-the-web.txt", "welcome.txt", "notes/deep/plan.txt"] {
         let _ = fs::delete(f);
     }
     Ok(())
@@ -611,6 +668,8 @@ const TESTS: &[(&str, fn() -> TestResult)] = &[
     ("virtio entropy driver", entropy_driver),
     ("virtio block driver", block_driver),
     ("file system (AevFS)", file_system),
+    ("folders", folders),
+    ("upgrade from a version 1 disk", upgrade_from_v1),
     ("files from user mode, read-only", files_from_user_mode),
     ("network: DHCP, ping, TCP + HTTP", network),
     ("DNS answer parsing", dns_parsing),

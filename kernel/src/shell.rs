@@ -25,10 +25,12 @@ const HELP: &[(&str, &str)] = &[
     ("date", "date and time from the real-time clock"),
     ("lspci", "devices on the PCI bus"),
     ("random [n]", "n random bytes from the entropy driver"),
-    ("ls", "files on the disk (AevFS)"),
-    ("cat <file>", "show a file"),
+    ("ls [folder]", "files and folders on the disk (AevFS)"),
+    ("cd <folder>, pwd", "change or show the current folder (.. goes up)"),
+    ("mkdir <folder>", "make a folder"),
+    ("cat <file>", "show a file (\"quote\" names with spaces)"),
     ("write <file> <text>", "create or replace a file"),
-    ("rm <file>", "delete a file"),
+    ("rm <path>", "delete a file or an empty folder"),
     ("cloud …", "Aevora Cloud: link <code>, status, live on|off, ls, get, put, sync, unlink"),
     ("disk [read|write <s> <text>]", "the raw disk: info, or one sector"),
     ("net", "network card and address"),
@@ -42,9 +44,55 @@ const HELP: &[(&str, &str)] = &[
     ("halt", "power off (under QEMU)"),
 ];
 
-fn prompt() {
+fn prompt(cwd: &str) {
     kcolor!(color::ACCENT, "aevora");
+    if !cwd.is_empty() {
+        kcolor!(color::DIM, ":");
+        kcolor!(color::TEXT, "{cwd}");
+    }
     kcolor!(color::DIM, "$ ");
+}
+
+/// Split a command line into words; "double quotes" keep spaces together.
+pub fn split_args(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let (mut quoted, mut any) = (false, false);
+    for ch in line.chars() {
+        match ch {
+            '"' => {
+                quoted = !quoted;
+                any = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if any || !cur.is_empty() {
+                    out.push(core::mem::take(&mut cur));
+                }
+                any = false;
+            }
+            c => cur.push(c),
+        }
+    }
+    if any || !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// A path typed in the shell, against the current folder. "" is the top.
+/// None if it climbs above the top.
+pub fn resolve(cwd: &str, path: &str) -> Option<String> {
+    let mut parts: Vec<&str> = if path.starts_with('/') { Vec::new() } else { cwd.split('/').filter(|s| !s.is_empty()).collect() };
+    for seg in path.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            s => parts.push(s),
+        }
+    }
+    Some(parts.join("/"))
 }
 
 /// The shell's handles to the system services.
@@ -60,7 +108,8 @@ pub struct Services {
 
 pub async fn run(caps: Arc<Mutex<CapSpace>>, svc: Services) {
     banner();
-    prompt();
+    let mut cwd = String::new();
+    prompt(&cwd);
     let mut line = String::new();
     let mut last = String::new();
     loop {
@@ -94,11 +143,11 @@ pub async fn run(caps: Arc<Mutex<CapSpace>>, svc: Services) {
                 kprintln!();
                 let cmd = line.trim().to_string();
                 if !cmd.is_empty() {
-                    execute(&cmd, &caps, svc).await;
+                    execute(&cmd, &caps, svc, &mut cwd).await;
                     last = cmd;
                 }
                 line.clear();
-                prompt();
+                prompt(&cwd);
             }
             _ => {}
         }
@@ -137,11 +186,11 @@ async fn ask(caps: &Arc<Mutex<CapSpace>>, service: Handle, question: &[u8]) -> O
     }
 }
 
-async fn execute(cmd: &str, caps: &Arc<Mutex<CapSpace>>, svc: Services) {
+async fn execute(cmd: &str, caps: &Arc<Mutex<CapSpace>>, svc: Services, cwd: &mut String) {
     let clock = svc.clock;
-    let mut parts = cmd.split_whitespace();
-    let name = parts.next().unwrap_or("");
-    let args: Vec<&str> = parts.collect();
+    let words = split_args(cmd);
+    let name = words.first().map(String::as_str).unwrap_or("");
+    let args: Vec<&str> = words.iter().skip(1).map(String::as_str).collect();
     match name {
         "help" => {
             for (c, d) in HELP {
@@ -225,20 +274,31 @@ async fn execute(cmd: &str, caps: &Arc<Mutex<CapSpace>>, svc: Services) {
                 kprintln!("  {}", String::from_utf8_lossy(&a));
             }
         }
-        "ls" | "cat" | "write" | "rm" => {
-            let request: Vec<u8> = match (name, args.first()) {
-                ("ls", _) => b"list".to_vec(),
-                ("cat", Some(f)) => alloc::format!("read {f}").into_bytes(),
-                ("rm", Some(f)) => alloc::format!("delete {f}").into_bytes(),
-                ("write", Some(f)) => {
-                    let mut r = alloc::format!("write {f}\n").into_bytes();
+        "pwd" => kprintln!("  /{cwd}"),
+        "cd" | "ls" | "cat" | "write" | "rm" | "mkdir" => {
+            let target = match args.first() {
+                Some(a) => resolve(cwd, a),
+                None if name == "cd" => Some(String::new()),
+                None if name == "ls" => Some(cwd.clone()),
+                None => {
+                    kcolor!(color::WARN, "  usage: {name} <path>{}\n", if name == "write" { " <text>" } else { "" });
+                    return;
+                }
+            };
+            let Some(path) = target else {
+                kcolor!(color::BAD, "  that goes above the top folder\n");
+                return;
+            };
+            let request: Vec<u8> = match name {
+                "cd" | "ls" => alloc::format!("ls {path}").into_bytes(),
+                "cat" => alloc::format!("read {path}").into_bytes(),
+                "rm" => alloc::format!("delete {path}").into_bytes(),
+                "mkdir" => alloc::format!("mkdir {path}").into_bytes(),
+                _ => {
+                    let mut r = alloc::format!("write {path}\n").into_bytes();
                     r.extend_from_slice(args[1..].join(" ").as_bytes());
                     r.push(b'\n');
                     r
-                }
-                _ => {
-                    kcolor!(color::WARN, "  usage: {name} <file>{}\n", if name == "write" { " <text>" } else { "" });
-                    return;
                 }
             };
             let Some(reply) = ask(caps, svc.files, &request).await else { return };
@@ -248,21 +308,28 @@ async fn execute(cmd: &str, caps: &Arc<Mutex<CapSpace>>, svc: Services) {
                 return;
             }
             match name {
+                "cd" => *cwd = path,
                 "ls" => {
                     let text = String::from_utf8_lossy(body);
                     if text.is_empty() {
-                        kcolor!(color::DIM, "  no files\n");
+                        kcolor!(color::DIM, "  (empty)\n");
                     }
                     for line in text.lines() {
                         let mut f = line.split('\t');
-                        let (n, size, t) = (f.next().unwrap_or(""), f.next().unwrap_or("0"), f.next().and_then(|t| t.parse().ok()).unwrap_or(0));
-                        let d = crate::rtc::DateTime::from_unix(t);
-                        kprintln!("  {n:<24} {size:>6} bytes  {:04}-{:02}-{:02} {:02}:{:02}", d.year, d.month, d.day, d.hour, d.minute);
+                        let (n, kind, size, t) = (f.next().unwrap_or(""), f.next().unwrap_or(""), f.next().unwrap_or("0"), f.next().and_then(|t| t.parse().ok()).unwrap_or(0));
+                        if kind == "dir" {
+                            kcolor!(color::ACCENT, "  {n}/\n");
+                        } else {
+                            let d = crate::rtc::DateTime::from_unix(t);
+                            kprintln!("  {n:<30} {size:>6} bytes  {:04}-{:02}-{:02} {:02}:{:02}", d.year, d.month, d.day, d.hour, d.minute);
+                        }
                     }
-                    if let Some(df) = ask(caps, svc.files, b"df").await {
-                        let df = String::from_utf8_lossy(&df[1..]).into_owned();
-                        let mut p = df.split(' ');
-                        kcolor!(color::DIM, "  {} KiB free of {} KiB\n", p.next().unwrap_or("?"), p.next().unwrap_or("?"));
+                    if path.is_empty() {
+                        if let Some(df) = ask(caps, svc.files, b"df").await {
+                            let df = String::from_utf8_lossy(&df[1..]).into_owned();
+                            let mut p = df.split(' ');
+                            kcolor!(color::DIM, "  {} KiB free of {} KiB\n", p.next().unwrap_or("?"), p.next().unwrap_or("?"));
+                        }
                     }
                 }
                 "cat" => {

@@ -130,7 +130,14 @@ extern "C" fn kmain() -> ! {
     }
     kcolor!(color::DIM, "pci: {} devices · drivers: {}\n", pci::devices().len(), if drivers.is_empty() { "none".into() } else { drivers.join(", ") });
     match fs::mount() {
-        Ok(m) => kcolor!(color::DIM, "fs: {}{} files, {} KiB free\n", if m.formatted { "formatted a blank disk · " } else { "" }, m.files, m.free_kib),
+        Ok(m) => {
+            let what = match (m.formatted, m.upgraded) {
+                (true, _) => "formatted a blank disk · ".into(),
+                (_, Some(n)) => alloc::format!("upgraded the disk to folders ({n} files kept) · "),
+                _ => alloc::string::String::new(),
+            };
+            kcolor!(color::DIM, "fs: {what}{} files, {} KiB free\n", m.files, m.free_kib)
+        }
         Err(e) => kcolor!(color::DIM, "fs: {e}\n"),
     }
     if let Some(mac) = net::init() {

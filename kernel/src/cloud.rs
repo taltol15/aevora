@@ -21,8 +21,22 @@ use crate::{fs, net};
 /// The public Aevora Cloud; `cloud link <code> <url>` picks another.
 pub const DEFAULT_SERVER: &str = "https://aevora-production-c9e4a873.up.railway.app";
 const SESSION_FILE: &str = ".cloud";
-/// Where the kernel's files live in the account.
-pub const FOLDER: &str = "/Kernel";
+/// What new links mirror: the whole account. (Links made before folders
+/// existed keep mirroring "/Kernel".)
+pub const DEFAULT_FOLDER: &str = "/";
+const OLD_FOLDER: &str = "/Kernel";
+
+/// The cloud path of a disk path, for the mirrored `folder`.
+pub fn remote_path(folder: &str, local: &str) -> String {
+    if folder == "/" { format!("/{local}") } else { format!("{folder}/{local}") }
+}
+
+/// The disk path of a cloud path, if it's inside `folder` and fits on the disk.
+pub fn local_path(folder: &str, remote: &str) -> Option<String> {
+    let rest = if folder == "/" { remote.strip_prefix('/')? } else { remote.strip_prefix(folder)?.strip_prefix('/')? };
+    let p = fs::clean_path(rest)?;
+    (!fs::is_private(&p)).then_some(p)
+}
 
 #[derive(Debug)]
 pub enum Error {
@@ -63,6 +77,8 @@ struct Session {
     token: String,
     name: String,
     live: bool,
+    /// The account folder this disk mirrors ("/" = everything).
+    folder: String,
 }
 
 fn session() -> Result<Session, Error> {
@@ -71,15 +87,18 @@ fn session() -> Result<Session, Error> {
     let mut lines = text.lines();
     let (server, token, name) = (lines.next(), lines.next(), lines.next().unwrap_or(""));
     let live = lines.next() != Some("live=off");
+    let folder = lines.next().and_then(|l| l.strip_prefix("folder=")).unwrap_or(OLD_FOLDER);
     match (server, token) {
-        (Some(s), Some(t)) if !s.is_empty() && !t.is_empty() => Ok(Session { server: s.into(), token: t.into(), name: name.into(), live }),
+        (Some(s), Some(t)) if !s.is_empty() && !t.is_empty() => {
+            Ok(Session { server: s.into(), token: t.into(), name: name.into(), live, folder: folder.into() })
+        }
         _ => Err(Error::NotLinked),
     }
 }
 
 fn save_session(s: &Session) -> Result<(), Error> {
     let live = if s.live { "live=on" } else { "live=off" };
-    fs::write(SESSION_FILE, format!("{}\n{}\n{}\n{live}\n", s.server, s.token, s.name).as_bytes())?;
+    fs::write(SESSION_FILE, format!("{}\n{}\n{}\n{live}\nfolder={}\n", s.server, s.token, s.name, s.folder).as_bytes())?;
     Ok(())
 }
 
@@ -123,7 +142,7 @@ pub async fn link(code: &str, server: Option<&str>) -> Result<String, Error> {
     if token.contains(['\r', '\n']) || name.contains(['\r', '\n']) {
         return Err(Error::BadAnswer);
     }
-    save_session(&Session { server: server.into(), token: token.into(), name: name.into(), live: true })?;
+    save_session(&Session { server: server.into(), token: token.into(), name: name.into(), live: true, folder: DEFAULT_FOLDER.into() })?;
     Ok(name.into())
 }
 
@@ -141,7 +160,12 @@ pub async fn status() -> Result<String, Error> {
     let v = json(&call(&s, "GET", "/api/id/me", &[], "application/json").await?)?;
     let name = v.pointer("/user/name").and_then(Value::as_str).unwrap_or(&s.name);
     let devices = v.get("devices").and_then(Value::as_array).map_or(0, |d| d.len());
-    Ok(format!("signed in as {name} on {} ({devices} devices on this account)\nlive sync: {}", s.server, live_status()))
+    Ok(format!(
+        "signed in as {name} on {} ({devices} devices on this account)\nmirroring: {}\nlive sync: {}",
+        s.server,
+        if s.folder == "/" { String::from("the whole account") } else { s.folder.clone() },
+        live_status()
+    ))
 }
 
 pub struct RemoteFile {
@@ -207,23 +231,24 @@ pub struct SyncReport {
 /// one side are copied over; files on both sides that differ go the way of
 /// the newer one. (Deletions aren't synced.)
 pub async fn sync() -> Result<SyncReport, Error> {
+    let folder = session()?.folder;
     let mut report = SyncReport::default();
-    let prefix = format!("{FOLDER}/");
-    let remote: Vec<RemoteFile> = list().await?.into_iter().filter(|f| f.path.starts_with(&prefix)).collect();
+    let remote: Vec<(String, RemoteFile)> =
+        list().await?.into_iter().filter_map(|f| Some((local_path(&folder, &f.path)?, f))).collect();
     let local = fs::list()?;
     for f in &local {
-        let path = format!("{prefix}{}", f.name);
+        let path = remote_path(&folder, &f.name);
         let data = fs::read(&f.name)?;
         if core::str::from_utf8(&data).is_err() {
             report.skipped.push(f.name.clone());
             continue;
         }
-        match remote.iter().find(|r| r.path == path) {
+        match remote.iter().find(|(n, _)| *n == f.name) {
             None => {
                 upload(&path, &data).await?;
                 report.uploaded.push(f.name.clone());
             }
-            Some(r) => {
+            Some((_, r)) => {
                 let theirs = download(&path).await?;
                 if theirs == data {
                     report.same += 1;
@@ -237,18 +262,15 @@ pub async fn sync() -> Result<SyncReport, Error> {
             }
         }
     }
-    for r in &remote {
-        let name = &r.path[prefix.len()..];
-        if local.iter().any(|f| f.name == name) {
-            continue;
-        }
-        if !fs::valid_name(name) || fs::is_private(name) {
-            report.skipped.push(name.to_string());
+    for (name, r) in &remote {
+        if local.iter().any(|f| f.name == *name) {
             continue;
         }
         let data = download(&r.path).await?;
-        fs::write(name, &data)?;
-        report.downloaded.push(name.to_string());
+        match fs::write(name, &data) {
+            Ok(()) => report.downloaded.push(name.clone()),
+            Err(_) => report.skipped.push(name.clone()),
+        }
     }
     Ok(report)
 }
@@ -280,31 +302,43 @@ pub fn set_live(on: bool) -> Result<(), Error> {
     save_session(&s)
 }
 
-fn local_name(path: &str) -> Option<&str> {
-    let name = path.strip_prefix(FOLDER)?.strip_prefix('/')?;
-    (fs::valid_name(name) && !fs::is_private(name)).then_some(name)
+/// Change which account folder this disk mirrors.
+pub fn set_folder(folder: &str) -> Result<String, Error> {
+    let folder = if folder.trim_matches('/').is_empty() {
+        String::from("/")
+    } else {
+        format!("/{}", fs::clean_path(folder).ok_or(Error::Fs(fs::Error::BadName))?)
+    };
+    let mut s = session()?;
+    s.folder = folder.clone();
+    save_session(&s)?;
+    Ok(folder)
+}
+
+pub fn folder() -> Option<String> {
+    session().ok().map(|s| s.folder)
 }
 
 async fn sleep(ms: u64) {
     crate::task::sleep_ms(ms).await;
 }
 
-fn put_message(name: &str, content: &str) -> String {
-    serde_json::json!({ "type": "put", "path": format!("{FOLDER}/{name}"), "content": content }).to_string()
+fn put_message(folder: &str, name: &str, content: &str) -> String {
+    serde_json::json!({ "type": "put", "path": remote_path(folder, name), "content": content }).to_string()
 }
 
 /// Merge the cloud's snapshot with the disk: files on one side only are
 /// copied over; files on both that differ go the way of the newer one.
-async fn reconcile(ws: &mut WebSocket, snapshot: &Value) -> Result<(usize, usize), net::Error> {
+async fn reconcile(ws: &mut WebSocket, folder: &str, snapshot: &Value) -> Result<(usize, usize), net::Error> {
     let (mut up, mut down) = (0, 0);
-    let remote: Vec<(&str, &str, u64)> = snapshot
+    let remote: Vec<(String, &str, u64)> = snapshot
         .get("files")
         .and_then(Value::as_array)
         .map(|files| {
             files
                 .iter()
                 .filter_map(|f| {
-                    let name = local_name(f.get("path")?.as_str()?)?;
+                    let name = local_path(folder, f.get("path")?.as_str()?)?;
                     Some((name, f.get("content")?.as_str()?, f.get("modified").and_then(Value::as_u64).unwrap_or(0)))
                 })
                 .collect()
@@ -314,8 +348,9 @@ async fn reconcile(ws: &mut WebSocket, snapshot: &Value) -> Result<(usize, usize
     for (name, content, modified) in &remote {
         match local.iter().find(|f| f.name == *name) {
             None => {
-                let _ = fs::write_from_sync(name, content.as_bytes());
-                down += 1;
+                if fs::write_from_sync(name, content.as_bytes()).is_ok() {
+                    down += 1;
+                }
             }
             Some(f) => {
                 let mine = fs::read(name).unwrap_or_default();
@@ -324,7 +359,7 @@ async fn reconcile(ws: &mut WebSocket, snapshot: &Value) -> Result<(usize, usize
                 }
                 if f.modified * 1000 > *modified {
                     if let Ok(text) = core::str::from_utf8(&mine) {
-                        ws.send_text(&put_message(name, text)).await?;
+                        ws.send_text(&put_message(folder, name, text)).await?;
                         up += 1;
                     }
                 } else {
@@ -340,7 +375,7 @@ async fn reconcile(ws: &mut WebSocket, snapshot: &Value) -> Result<(usize, usize
         }
         if let Ok(data) = fs::read(&f.name) {
             if let Ok(text) = core::str::from_utf8(&data) {
-                ws.send_text(&put_message(&f.name, text)).await?;
+                ws.send_text(&put_message(folder, &f.name, text)).await?;
                 up += 1;
             }
         }
@@ -351,7 +386,7 @@ async fn reconcile(ws: &mut WebSocket, snapshot: &Value) -> Result<(usize, usize
 /// One live connection, until it ends. Returns why it ended.
 async fn live_session(s: &Session) -> String {
     let base = s.server.replacen("https://", "wss://", 1).replacen("http://", "ws://", 1);
-    let url = format!("{base}/api/files/live?folder={}", net::url_encode(FOLDER));
+    let url = format!("{base}/api/files/live?folder={}", net::url_encode(&s.folder));
     let auth = format!("Bearer {}", s.token);
     set_status("connecting");
     let mut ws = match WebSocket::connect(&url, &[("Authorization", &auth)]).await {
@@ -367,7 +402,7 @@ async fn live_session(s: &Session) -> String {
             return "no snapshot from the cloud".into();
         }
     };
-    match reconcile(&mut ws, &snapshot).await {
+    match reconcile(&mut ws, &s.folder, &snapshot).await {
         Ok((up, down)) => {
             if up + down > 0 {
                 crate::serial_println!("cloud: live sync connected ({up} up, {down} down)");
@@ -380,10 +415,10 @@ async fn live_session(s: &Session) -> String {
         // Ours → cloud.
         for c in fs::take_changes() {
             let msg = if c.deleted {
-                serde_json::json!({ "type": "delete", "path": format!("{FOLDER}/{}", c.name) }).to_string()
+                serde_json::json!({ "type": "delete", "path": remote_path(&s.folder, &c.name) }).to_string()
             } else {
                 match fs::read(&c.name).ok().and_then(|d| String::from_utf8(d).ok()) {
-                    Some(text) => put_message(&c.name, &text),
+                    Some(text) => put_message(&s.folder, &c.name, &text),
                     None => continue, // not text: stays local
                 }
             };
@@ -395,15 +430,15 @@ async fn live_session(s: &Session) -> String {
         match ws.recv(200).await {
             Ok(Message::Text(t)) => {
                 let Ok(v) = serde_json::from_str::<Value>(&t) else { continue };
-                let name = v.get("path").and_then(Value::as_str).and_then(local_name);
+                let name = v.get("path").and_then(Value::as_str).and_then(|p| local_path(&s.folder, p));
                 match (v.get("type").and_then(Value::as_str), name) {
                     (Some("put"), Some(name)) => {
                         if let Some(content) = v.get("content").and_then(Value::as_str) {
-                            let _ = fs::write_from_sync(name, content.as_bytes());
+                            let _ = fs::write_from_sync(&name, content.as_bytes());
                         }
                     }
                     (Some("delete"), Some(name)) => {
-                        let _ = fs::delete_from_sync(name);
+                        let _ = fs::delete_from_sync(&name);
                     }
                     (Some("error"), _) => crate::serial_println!("cloud: {}", v.get("error").and_then(Value::as_str).unwrap_or("?")),
                     _ => {}
@@ -416,7 +451,7 @@ async fn live_session(s: &Session) -> String {
         }
         // Stop if live sync was turned off or the machine was unlinked.
         match session() {
-            Ok(now) if now.live && now.token == s.token => {}
+            Ok(now) if now.live && now.token == s.token && now.folder == s.folder => {}
             _ => {
                 ws.close().await;
                 return "stopped".into();

@@ -88,11 +88,20 @@ fn file_request(req: &[u8], writable: bool) -> alloc::vec::Vec<u8> {
             out.into_bytes()
         }),
         "read" => fs::read(name).map_err(|e| format!("{e}")),
+        // What's directly in a folder: name, "dir" or "file", size, modified.
+        "ls" => fs::list_dir(name.trim_matches('/')).map_err(|e| format!("{e}")).map(|items| {
+            let mut out = alloc::string::String::new();
+            for d in items {
+                out += &format!("{}\t{}\t{}\t{}\n", d.name, if d.is_dir { "dir" } else { "file" }, d.size, d.modified);
+            }
+            out.into_bytes()
+        }),
         "df" => fs::usage().map(|(free, total)| format!("{free} {total}").into_bytes()).map_err(|e| format!("{e}")),
-        "write" | "delete" if !writable => Err("this handle is read-only".into()),
+        "write" | "delete" | "mkdir" if !writable => Err("this handle is read-only".into()),
+        "mkdir" => fs::mkdir(name).map(|_| b"ok".to_vec()).map_err(|e| format!("{e}")),
         "write" => fs::write(name, body).map(|_| b"ok".to_vec()).map_err(|e| format!("{e}")),
         "delete" => fs::delete(name).map(|_| b"ok".to_vec()).map_err(|e| format!("{e}")),
-        _ => Err("requests: list, read <name>, write <name>\\n<data>, delete <name>, df".into()),
+        _ => Err("requests: list, ls <folder>, read <path>, write <path>\\n<data>, delete <path>, mkdir <path>, df".into()),
     };
     let (status, payload) = match result {
         Ok(p) => (0u8, p),
@@ -174,6 +183,10 @@ async fn cloud_request(req: alloc::vec::Vec<u8>) -> alloc::vec::Vec<u8> {
             None => Ok("usage: cloud link <code> [server]".into()),
         },
         "unlink" => cloud::unlink().await.map(|_| "signed out; this machine is no longer linked".into()),
+        "folder" => match a {
+            Some(f) => cloud::set_folder(f).map(|f| format!("this disk now mirrors {f} (live sync reconnects)")),
+            None => Ok(format!("mirroring {}", cloud::folder().unwrap_or_else(|| "nothing (not linked)".into()))),
+        },
         "live" => match a {
             Some("on") => cloud::set_live(true).map(|_| "live sync on: files flow both ways as they change".into()),
             Some("off") => cloud::set_live(false).map(|_| "live sync off (cloud sync still works)".into()),
@@ -196,7 +209,8 @@ async fn cloud_request(req: alloc::vec::Vec<u8>) -> alloc::vec::Vec<u8> {
         },
         "put" => match a {
             Some(name) => {
-                let path = b.map(alloc::string::String::from).unwrap_or_else(|| format!("{}/{name}", cloud::FOLDER));
+                let folder = cloud::folder().unwrap_or_else(|| cloud::DEFAULT_FOLDER.into());
+                let path = b.map(alloc::string::String::from).unwrap_or_else(|| cloud::remote_path(&folder, name));
                 cloud::put(name, &path).await.map(|n| format!("uploaded {name} to {path} ({n} bytes)"))
             }
             None => Ok("usage: cloud put <name> [path]".into()),
@@ -214,7 +228,7 @@ async fn cloud_request(req: alloc::vec::Vec<u8>) -> alloc::vec::Vec<u8> {
             }
             s
         }),
-        _ => Ok("cloud link <code> [server] · status · live [on|off] · ls · get <path> [name] · put <name> [path] · sync · unlink".into()),
+        _ => Ok("cloud link <code> [server] · status · folder [/path] · live [on|off] · ls · get <path> [name] · put <name> [path] · sync · unlink".into()),
     };
     let (status, payload) = match result {
         Ok(p) => (0u8, p),

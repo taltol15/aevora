@@ -103,14 +103,15 @@ def ws_frames():
         buf += chunk
 
 
-def live(headers, state):
+def live(headers, state, folder):
     if headers.get("authorization") != f"Bearer {TOKEN}" or state.get("signed_out"):
         return reply(401, {"error": "Sign in required"})
     key = headers.get("sec-websocket-key", "")
     accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
     os.write(1, f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode())
     files = state.setdefault("files", {})
-    snap = [{"path": p, "content": f["content"], "modified": f["modified"]} for p, f in files.items() if p.startswith("/Kernel/")]
+    inside = lambda p: folder == "/" or p.startswith(folder.rstrip("/") + "/")
+    snap = [{"path": p, "content": f["content"], "modified": f["modified"]} for p, f in files.items() if inside(p)]
     ws_send(json.dumps({"type": "snapshot", "files": snap}))
     for op, data in ws_frames():
         if op == 8:
@@ -123,7 +124,7 @@ def live(headers, state):
         name = path.rsplit("/", 1)[-1]
         state = load()
         files = state.setdefault("files", {})
-        echo = f"/Kernel/echo-{name}"
+        echo = f"{path.rsplit('/', 1)[0]}/echo-{name}"
         if m.get("type") == "put":
             files[path] = {"content": m["content"], "modified": int(time.time() * 1000)}
             if not name.startswith("echo-"):
@@ -152,7 +153,7 @@ def main():
     if headers.get("authorization") != f"Bearer {TOKEN}" or state.get("signed_out"):
         return reply(401, {"error": "Sign in required"})
     if url.path == "/api/files/live":
-        return live(headers, state)
+        return live(headers, state, parse_qs(url.query).get("folder", ["/"])[0])
     path = unquote(parse_qs(url.query).get("path", [""])[0])
     files = state.setdefault("files", {})
     if method == "GET" and url.path == "/api/id/me":
