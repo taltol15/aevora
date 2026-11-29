@@ -7,6 +7,13 @@
  *   GET    /api/files/content?path=…  → the file, as text
  *   PUT    /api/files/content?path=…  ← the new content (text, ≤ 1 MiB)
  *   DELETE /api/files/content?path=…
+ *
+ * And live, over a WebSocket (see SyncHub.handleFilesUpgrade):
+ *
+ *   /api/files/live?folder=/Kernel   with Authorization: Bearer <token>
+ *   server → { type: "snapshot", files: [{ path, content, modified }] }, then
+ *            { type: "put", path, content, modified } | { type: "delete", path }
+ *   client → { type: "put", path, content } | { type: "delete", path }
  */
 import { Hono } from "hono";
 import { Y, filesMap, setText } from "@aevora/sync";

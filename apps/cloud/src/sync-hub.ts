@@ -7,7 +7,8 @@
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
-import { Y, encodeSyncStep1, encodeUpdate, handleMessage } from "@aevora/sync";
+import { Y, encodeSyncStep1, encodeUpdate, filesMap, handleMessage, setText } from "@aevora/sync";
+import { cleanPath } from "./files.js";
 import { bytes, type Db } from "./db.js";
 import { resolveSession } from "./sessions.js";
 
@@ -21,10 +22,32 @@ interface Client {
   token: string;
 }
 
+/**
+ * A device on the live files protocol (the Aevora Kernel): JSON messages
+ * about whole files in one folder, instead of Yjs updates.
+ */
+interface FileClient {
+  ws: WebSocket;
+  sessionId: string;
+  token: string;
+  folder: string;
+}
+
+type FileMessage =
+  | { type: "snapshot"; files: { path: string; content: string; modified: number }[] }
+  | { type: "put"; path: string; content: string; modified: number }
+  | { type: "delete"; path: string }
+  | { type: "error"; error: string };
+
+const LIVE_PING = 25_000;
+const MAX_LIVE_FILE = 1024 * 1024;
+
 interface Room {
   userId: string;
   doc: Y.Doc;
   clients: Set<Client>;
+  fileClients: Set<FileClient>;
+  watchingFiles?: boolean;
   persistTimer: NodeJS.Timeout | null;
   ready: Promise<void>;
   /** REST calls in progress (they keep the room open like a client). */
@@ -64,7 +87,7 @@ export class SyncHub {
     let room = this.rooms.get(userId);
     if (room) return room;
     const doc = new Y.Doc();
-    room = { userId, doc, clients: new Set(), persistTimer: null, ready: Promise.resolve() };
+    room = { userId, doc, clients: new Set(), fileClients: new Set(), persistTimer: null, ready: Promise.resolve() };
     const r = room;
     r.ready = this.db
       .query<{ state: Uint8Array }>("SELECT state FROM docs WHERE user_id = $1", [userId])
@@ -97,14 +120,148 @@ export class SyncHub {
       return result;
     } finally {
       room.users -= 1;
-      if (room.clients.size === 0 && room.users === 0 && !this.closed) {
+      if (room.clients.size === 0 && room.fileClients.size === 0 && room.users === 0 && !this.closed) {
         await this.persist(room);
-        if (room.clients.size === 0 && room.users === 0) {
+        if (room.clients.size === 0 && room.fileClients.size === 0 && room.users === 0) {
           room.doc.destroy();
           this.rooms.delete(room.userId);
         }
       }
     }
+  }
+
+  // ── Live files (the Aevora Kernel) ──────────────────────────────────────
+
+  private filesWss = new WebSocketServer({ noServer: true, maxPayload: 2 * MAX_LIVE_FILE });
+
+  /** `/api/files/live?folder=/Kernel`, with `Authorization: Bearer <token>`. */
+  async handleFilesUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+    const auth = req.headers.authorization ?? "";
+    const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+    const user = await resolveSession(this.db, token).catch(() => null);
+    const url = new URL(req.url ?? "/", "http://x");
+    const raw = url.searchParams.get("folder") ?? "/";
+    const folder = raw === "/" ? "/" : cleanPath(raw);
+    if (!user || !folder) {
+      socket.write(`HTTP/1.1 ${user ? "400 Bad Request" : "401 Unauthorized"}\r\nConnection: close\r\n\r\n`);
+      socket.destroy();
+      return;
+    }
+    this.filesWss.handleUpgrade(req, socket, head, (ws) => void this.joinFiles(ws, user.userId, user.sessionId, token, folder));
+  }
+
+  private static inFolder(path: string, folder: string) {
+    return folder === "/" || path.startsWith(folder + "/");
+  }
+
+  private static send(c: FileClient, m: FileMessage) {
+    if (c.ws.readyState === c.ws.OPEN) c.ws.send(JSON.stringify(m));
+  }
+
+  /** Tell file clients about changed files (not the client that made the change). */
+  private watchFiles(room: Room) {
+    if (room.watchingFiles) return;
+    room.watchingFiles = true;
+    const files = filesMap(room.doc);
+    files.observeDeep((events, tx) => {
+      const paths = new Set<string>();
+      for (const ev of events) {
+        if (ev.target === files) ev.changes.keys.forEach((_c, key) => paths.add(key));
+        else if (typeof ev.path[0] === "string") paths.add(ev.path[0]);
+      }
+      for (const c of room.fileClients) {
+        if (tx.origin === c) continue;
+        for (const path of paths) {
+          if (!SyncHub.inFolder(path, c.folder)) continue;
+          const entry = files.get(path);
+          const content = entry?.get("content");
+          if (entry && content instanceof Y.Text) {
+            SyncHub.send(c, { type: "put", path, content: content.toString(), modified: Number(entry.get("modified") ?? 0) });
+          } else if (!entry) {
+            SyncHub.send(c, { type: "delete", path });
+          }
+        }
+      }
+    });
+  }
+
+  private async joinFiles(ws: WebSocket, userId: string, sessionId: string, token: string, folder: string) {
+    const room = this.room(userId);
+    const client: FileClient = { ws, sessionId, token, folder };
+    room.fileClients.add(client);
+    const early: string[] = [];
+    let loaded = false;
+    ws.on("message", (data: Buffer, isBinary: boolean) => {
+      if (isBinary) return;
+      if (!loaded) early.push(data.toString());
+      else this.receiveFile(room, client, data.toString());
+    });
+    const ping = setInterval(() => ws.readyState === ws.OPEN && ws.ping(), LIVE_PING);
+    ping.unref();
+    ws.on("close", () => {
+      clearInterval(ping);
+      room.fileClients.delete(client);
+      this.maybeRetire(room);
+    });
+    ws.on("error", () => ws.close());
+
+    await room.ready;
+    this.watchFiles(room);
+    const files: { path: string; content: string; modified: number }[] = [];
+    filesMap(room.doc).forEach((entry, path) => {
+      const content = entry.get("content");
+      if (SyncHub.inFolder(path, folder) && content instanceof Y.Text) {
+        files.push({ path, content: content.toString(), modified: Number(entry.get("modified") ?? 0) });
+      }
+    });
+    SyncHub.send(client, { type: "snapshot", files });
+    loaded = true;
+    for (const m of early) this.receiveFile(room, client, m);
+  }
+
+  private receiveFile(room: Room, client: FileClient, text: string) {
+    let m: { type?: string; path?: string; content?: string };
+    try {
+      m = JSON.parse(text);
+    } catch {
+      return SyncHub.send(client, { type: "error", error: "not JSON" });
+    }
+    const path = cleanPath(m.path);
+    if (!path || !SyncHub.inFolder(path, client.folder)) {
+      return SyncHub.send(client, { type: "error", error: `outside ${client.folder}: ${String(m.path)}` });
+    }
+    const files = filesMap(room.doc);
+    if (m.type === "put" && typeof m.content === "string" && m.content.length <= MAX_LIVE_FILE) {
+      const content = m.content;
+      room.doc.transact(() => {
+        const entry = files.get(path);
+        if (!entry) {
+          const fresh = new Y.Map<Y.Text | number>();
+          fresh.set("content", new Y.Text(content));
+          fresh.set("modified", Date.now());
+          files.set(path, fresh);
+          return;
+        }
+        const t = entry.get("content");
+        if (t instanceof Y.Text) setText(t, content);
+        else entry.set("content", new Y.Text(content));
+        entry.set("modified", Date.now());
+      }, client);
+    } else if (m.type === "delete") {
+      room.doc.transact(() => files.delete(path), client);
+    } else {
+      SyncHub.send(client, { type: "error", error: "unknown message" });
+    }
+  }
+
+  private maybeRetire(room: Room) {
+    if (room.clients.size > 0 || room.fileClients.size > 0 || room.users || this.closed) return;
+    void this.persist(room).then(() => {
+      if (room.clients.size === 0 && room.fileClients.size === 0 && !room.users) {
+        room.doc.destroy();
+        this.rooms.delete(room.userId);
+      }
+    });
   }
 
   private async join(ws: WebSocket, userId: string, sessionId: string, token: string) {
@@ -140,14 +297,7 @@ export class SyncHub {
 
   private leave(room: Room, client: Client) {
     room.clients.delete(client);
-    if (room.clients.size === 0 && !this.closed) {
-      void this.persist(room).then(() => {
-        if (room.clients.size === 0 && !room.users) {
-          room.doc.destroy();
-          this.rooms.delete(room.userId);
-        }
-      });
-    }
+    this.maybeRetire(room);
   }
 
   private schedulePersist(room: Room) {
@@ -174,7 +324,7 @@ export class SyncHub {
   /** Close sockets whose session was signed out from another device. */
   async dropRevokedSessions() {
     for (const room of this.rooms.values()) {
-      for (const c of room.clients) {
+      for (const c of [...room.clients, ...room.fileClients]) {
         const still = await resolveSession(this.db, c.token).catch(() => null);
         if (!still) c.ws.close(4001, "Signed out");
       }
@@ -186,9 +336,10 @@ export class SyncHub {
     clearInterval(this.recheck);
     for (const room of this.rooms.values()) {
       await this.persist(room);
-      for (const c of room.clients) c.ws.terminate();
+      for (const c of [...room.clients, ...room.fileClients]) c.ws.terminate();
     }
     this.rooms.clear();
     this.wss.close();
+    this.filesWss.close();
   }
 }

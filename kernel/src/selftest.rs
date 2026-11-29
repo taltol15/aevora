@@ -387,6 +387,24 @@ fn tls() -> TestResult {
     Ok(())
 }
 
+fn websocket_codec() -> TestResult {
+    use crate::ws::{accept_for, base64, frame, parse_frame, sha1};
+    check!(base64(&sha1(b"abc")) == "qZk+NkcGgWq6PiVxeFDCbJzQ2J0=", "SHA-1 of abc");
+    check!(base64(&sha1(&[b'a'; 1000])) == "KR6abGaZSUm1e6XmUDYemPw2sbo=", "SHA-1 across blocks");
+    check!(accept_for("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", "the RFC 6455 handshake example");
+    let f = frame(1, b"Hello", [0x37, 0xfa, 0x21, 0x3d]);
+    check!(f == [0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58], "the RFC 6455 masked frame example");
+    let (fin, op, data, used) = parse_frame(&f).ok_or("parse")?.map_err(|e| format!("{e}"))?;
+    check!(fin && op == 1 && data == b"Hello" && used == f.len(), "and back");
+    let big = alloc::vec![7u8; 70_000];
+    let mut server = alloc::vec![0x82, 127];
+    server.extend_from_slice(&(big.len() as u64).to_be_bytes());
+    server.extend_from_slice(&big);
+    check!(matches!(parse_frame(&server), Some(Ok((true, 2, ref d, _))) if *d == big), "64-bit length, unmasked server frame");
+    check!(parse_frame(&server[..100]).is_none(), "a partial frame waits for more");
+    Ok(())
+}
+
 fn http_parsing() -> TestResult {
     use crate::net::parse_response;
     let r = parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nX-A: b\r\n\r\nhello, and more").ok_or("plain")?;
@@ -530,6 +548,7 @@ const TESTS: &[(&str, fn() -> TestResult)] = &[
     ("DNS answer parsing", dns_parsing),
     ("TLS: https, wrong name, untrusted issuer", tls),
     ("HTTP responses", http_parsing),
+    ("WebSocket handshake and frames", websocket_codec),
     ("Aevora Cloud: link, sync, unlink", cloud),
     ("mouse packets", mouse_packets),
     ("windows: draw, click, move, close", windows),

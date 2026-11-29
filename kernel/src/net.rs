@@ -54,6 +54,8 @@ pub enum Error {
     Tls(TlsFailure),
     /// The server's answer wasn't valid HTTP.
     BadResponse,
+    /// A WebSocket upgrade was refused with this HTTP status.
+    Upgrade(u16),
 }
 
 /// Why a TLS connection failed.
@@ -83,6 +85,8 @@ impl fmt::Display for Error {
             Error::NotFound => write!(f, "name not found"),
             Error::Device(e) => write!(f, "network card: {e}"),
             Error::BadResponse => write!(f, "the server's answer wasn't valid HTTP"),
+            Error::Upgrade(401) => write!(f, "the server refused the session (signed out?)"),
+            Error::Upgrade(s) => write!(f, "the server refused the live connection ({s})"),
             Error::Tls(t) => write!(f, "TLS: {}", match t {
                 TlsFailure::UnknownIssuer => "the certificate isn't from an authority we trust",
                 TlsFailure::NameMismatch => "the certificate is for a different name",
@@ -136,7 +140,8 @@ struct Iface {
     arp: BTreeMap<Ip, Mac>,
     udp: BTreeMap<u16, VecDeque<Datagram>>,
     pongs: Vec<u16>,
-    tcp: Option<Tcb>,
+    /// Open TCP connections, by local port.
+    tcp: BTreeMap<u16, Tcb>,
     ip_id: u16,
 }
 
@@ -146,7 +151,7 @@ static NEXT_PORT: AtomicU16 = AtomicU16::new(49152);
 /// Set up the stack if there's a network card. Returns its MAC.
 pub fn init() -> Option<Mac> {
     let mac = virtio::net_mac()?;
-    *IFACE.lock() = Some(Iface { mac, cfg: None, arp: BTreeMap::new(), udp: BTreeMap::new(), pongs: Vec::new(), tcp: None, ip_id: 1 });
+    *IFACE.lock() = Some(Iface { mac, cfg: None, arp: BTreeMap::new(), udp: BTreeMap::new(), pongs: Vec::new(), tcp: BTreeMap::new(), ip_id: 1 });
     Some(mac)
 }
 
@@ -320,8 +325,8 @@ impl Iface {
         send_frame(&ethernet(dst_mac, self.mac, ETH_IPV4, &packet))
     }
 
-    fn send_tcp(&mut self, seq: u32, flags: u8, data: &[u8]) -> Result<(), Error> {
-        let Some(t) = self.tcp.as_ref() else { return Ok(()) };
+    fn send_tcp(&mut self, port: u16, seq: u32, flags: u8, data: &[u8]) -> Result<(), Error> {
+        let Some(t) = self.tcp.get(&port) else { return Ok(()) };
         let seg = tcp_segment(self.my_ip(), t.remote, t, seq, flags, data);
         let (mac, remote) = (t.remote_mac, t.remote);
         self.send_ip(mac, remote, PROTO_TCP, &seg)
@@ -434,8 +439,8 @@ fn handle_tcp(i: &mut Iface, src: Ip, s: &[u8]) {
         return;
     }
     let data = &s[offset..];
-    let Some(t) = i.tcp.as_mut() else { return };
-    if t.remote != src || t.remote_port != sport || t.local_port != dport {
+    let Some(t) = i.tcp.get_mut(&dport) else { return };
+    if t.remote != src || t.remote_port != sport {
         return;
     }
     if flags & TCP_RST != 0 {
@@ -474,7 +479,7 @@ fn handle_tcp(i: &mut Iface, src: Ip, s: &[u8]) {
     }
     if send_ack {
         let seq = t.snd_nxt;
-        let _ = i.send_tcp(seq, TCP_ACK, &[]);
+        let _ = i.send_tcp(dport, seq, TCP_ACK, &[]);
     }
 }
 
@@ -763,45 +768,65 @@ pub async fn ping(ip: Ip, seq: u16) -> Result<u64, Error> {
 
 // ── TCP client ─────────────────────────────────────────────────────────────
 
-pub(crate) async fn tcp_connect(ip: Ip, port: u16) -> Result<(), Error> {
+/// An open TCP connection (its local port).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tcp(u16);
+
+pub(crate) async fn tcp_connect(ip: Ip, port: u16) -> Result<Tcp, Error> {
     config().ok_or(Error::NotConfigured)?;
     let mac = resolve_mac(ip).await?;
     let isn = random_u32();
-    with(|i| {
-        i.tcp = Some(Tcb {
-            local_port: ephemeral_port(),
-            remote: ip,
-            remote_mac: mac,
-            remote_port: port,
-            state: TcpState::SynSent,
-            snd_una: isn,
-            snd_nxt: isn.wrapping_add(1),
-            rcv_nxt: 0,
-            inbox: Vec::new(),
-            remote_fin: false,
-            reset: false,
-        })
+    let local = with(|i| {
+        let mut p = ephemeral_port();
+        while i.tcp.contains_key(&p) {
+            p = ephemeral_port();
+        }
+        i.tcp.insert(
+            p,
+            Tcb {
+                local_port: p,
+                remote: ip,
+                remote_mac: mac,
+                remote_port: port,
+                state: TcpState::SynSent,
+                snd_una: isn,
+                snd_nxt: isn.wrapping_add(1),
+                rcv_nxt: 0,
+                inbox: Vec::new(),
+                remote_fin: false,
+                reset: false,
+            },
+        );
+        p
     })?;
+    let c = Tcp(local);
     for _ in 0..3 {
-        with(|i| i.send_tcp(isn, TCP_SYN, &[]))??;
+        with(|i| i.send_tcp(local, isn, TCP_SYN, &[]))??;
         let state = wait(1000, |i| {
-            let t = i.tcp.as_ref()?;
+            let t = i.tcp.get(&local)?;
             (t.state != TcpState::SynSent).then_some(t.state)
         })
         .await?;
         match state {
-            Some(TcpState::Established) => return Ok(()),
-            Some(_) => return Err(Error::Refused),
+            Some(TcpState::Established) => return Ok(c),
+            Some(_) => {
+                let _ = with(|i| i.tcp.remove(&local));
+                return Err(Error::Refused);
+            }
             None => continue,
         }
     }
+    let _ = with(|i| i.tcp.remove(&local));
     Err(Error::NoAnswer)
 }
 
-pub(crate) async fn tcp_send(data: &[u8]) -> Result<(), Error> {
+pub(crate) async fn tcp_send(c: Tcp, data: &[u8]) -> Result<(), Error> {
     for chunk in data.chunks(1024) {
         let seq = with(|i| {
-            let t = i.tcp.as_mut()?;
+            let t = i.tcp.get_mut(&c.0)?;
+            if t.reset {
+                return None;
+            }
             let seq = t.snd_nxt;
             t.snd_nxt = seq.wrapping_add(chunk.len() as u32);
             Some(seq)
@@ -809,9 +834,9 @@ pub(crate) async fn tcp_send(data: &[u8]) -> Result<(), Error> {
         .ok_or(Error::Reset)?;
         let mut acked = false;
         for _ in 0..4 {
-            with(|i| i.send_tcp(seq, TCP_PSH | TCP_ACK, chunk))??;
+            with(|i| i.send_tcp(c.0, seq, TCP_PSH | TCP_ACK, chunk))??;
             let r = wait(1000, |i| {
-                let t = i.tcp.as_ref()?;
+                let Some(t) = i.tcp.get(&c.0) else { return Some(Err(Error::Reset)) };
                 if t.reset {
                     Some(Err(Error::Reset))
                 } else {
@@ -835,10 +860,11 @@ pub(crate) async fn tcp_send(data: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-/// The next bytes the other side sent, or `None` once it has closed.
-pub(crate) async fn tcp_recv_some(ms: u64) -> Result<Option<Vec<u8>>, Error> {
+/// The next bytes the other side sent; `None` once it has closed.
+/// Times out with `Error::NoAnswer` after `ms`.
+pub(crate) async fn tcp_recv_some(c: Tcp, ms: u64) -> Result<Option<Vec<u8>>, Error> {
     let r = wait(ms, |i| {
-        let t = i.tcp.as_mut()?;
+        let Some(t) = i.tcp.get_mut(&c.0) else { return Some(Err(Error::Reset)) };
         if !t.inbox.is_empty() {
             return Some(Ok(Some(core::mem::take(&mut t.inbox))));
         }
@@ -852,18 +878,18 @@ pub(crate) async fn tcp_recv_some(ms: u64) -> Result<Option<Vec<u8>>, Error> {
 }
 
 /// Everything the other side sends until it closes (or `ms` pass).
-async fn tcp_read_to_end(ms: u64) -> Result<Vec<u8>, Error> {
+async fn tcp_read_to_end(c: Tcp, ms: u64) -> Result<Vec<u8>, Error> {
     wait(ms, |i| {
-        let t = i.tcp.as_ref()?;
+        let t = i.tcp.get(&c.0)?;
         (t.remote_fin || t.reset).then_some(())
     })
     .await?;
-    with(|i| i.tcp.as_mut().map(|t| core::mem::take(&mut t.inbox)).unwrap_or_default())
+    with(|i| i.tcp.get_mut(&c.0).map(|t| core::mem::take(&mut t.inbox)).unwrap_or_default())
 }
 
-pub(crate) async fn tcp_close() {
+pub(crate) async fn tcp_close(c: Tcp) {
     let fin = with(|i| {
-        let t = i.tcp.as_mut()?;
+        let t = i.tcp.get_mut(&c.0)?;
         if t.reset {
             return None;
         }
@@ -872,10 +898,15 @@ pub(crate) async fn tcp_close() {
         Some(seq)
     });
     if let Ok(Some(seq)) = fin {
-        let _ = with(|i| i.send_tcp(seq, TCP_FIN | TCP_ACK, &[]));
-        let _ = wait(500, |i| i.tcp.as_ref().is_some_and(|t| t.snd_una == t.snd_nxt).then_some(())).await;
+        let _ = with(|i| i.send_tcp(c.0, seq, TCP_FIN | TCP_ACK, &[]));
+        let _ = wait(500, |i| i.tcp.get(&c.0).is_some_and(|t| t.snd_una == t.snd_nxt).then_some(())).await;
     }
-    let _ = with(|i| i.tcp = None);
+    let _ = with(|i| i.tcp.remove(&c.0));
+}
+
+/// How many TCP connections are open (for `net`).
+pub fn tcp_connections() -> usize {
+    IFACE.lock().as_ref().map_or(0, |i| i.tcp.len())
 }
 
 /// Fetch `http://` or `https://host[:port]/path`. Returns the whole raw response.
@@ -884,10 +915,21 @@ pub async fn http_get(url: &str) -> Result<Vec<u8>, Error> {
 }
 
 /// One HTTP/1.1 exchange (`Connection: close`). Returns the raw response bytes.
-async fn http_raw(method: &str, url: &str, headers: &[(&str, &str)], body: &[u8]) -> Result<Vec<u8>, Error> {
-    let (secure, rest) = match url.strip_prefix("https://") {
-        Some(r) => (true, r),
-        None => (false, url.strip_prefix("http://").unwrap_or(url)),
+/// The parts of an http(s):// or ws(s):// URL.
+pub struct Url<'a> {
+    pub secure: bool,
+    pub host: &'a str,
+    /// "host" or "host:port", for the Host header.
+    pub hostport: &'a str,
+    pub port: u16,
+    pub path: &'a str,
+}
+
+pub fn parse_url(url: &str) -> Result<Url<'_>, Error> {
+    let (secure, rest) = if let Some(r) = url.strip_prefix("https://").or_else(|| url.strip_prefix("wss://")) {
+        (true, r)
+    } else {
+        (false, url.strip_prefix("http://").or_else(|| url.strip_prefix("ws://")).unwrap_or(url))
     };
     let (hostport, path) = match rest.find('/') {
         Some(p) => (&rest[..p], &rest[p..]),
@@ -897,15 +939,20 @@ async fn http_raw(method: &str, url: &str, headers: &[(&str, &str)], body: &[u8]
         Some((h, p)) => (h, p.parse().map_err(|_| Error::BadAddress)?),
         None => (hostport, if secure { 443 } else { 80 }),
     };
-    if host.is_empty() || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
+    if host.is_empty() || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') || path.contains(['\r', '\n', ' ']) {
         return Err(Error::BadAddress);
     }
+    Ok(Url { secure, host, hostport, port, path })
+}
+
+async fn http_raw(method: &str, url: &str, headers: &[(&str, &str)], body: &[u8]) -> Result<Vec<u8>, Error> {
+    let Url { secure, host, hostport, port, path } = parse_url(url)?;
     // Header values come from our own code, but never let one start a new header.
     if headers.iter().any(|(k, v)| k.contains(['\r', '\n', ':']) || v.contains(['\r', '\n'])) || path.contains(['\r', '\n', ' ']) {
         return Err(Error::BadAddress);
     }
     let ip = resolve(host).await?;
-    tcp_connect(ip, port).await?;
+    let conn = tcp_connect(ip, port).await?;
     let mut request = alloc::format!(
         "{method} {path} HTTP/1.1\r\nHost: {hostport}\r\nUser-Agent: AevoraKernel/{}\r\nConnection: close\r\nAccept-Encoding: identity\r\n",
         env!("CARGO_PKG_VERSION")
@@ -921,14 +968,14 @@ async fn http_raw(method: &str, url: &str, headers: &[(&str, &str)], body: &[u8]
     bytes.extend_from_slice(body);
     let result = async {
         if secure {
-            crate::tls::exchange(host, &bytes).await
+            crate::tls::exchange(conn, host, &bytes).await
         } else {
-            tcp_send(&bytes).await?;
-            tcp_read_to_end(10_000).await
+            tcp_send(conn, &bytes).await?;
+            tcp_read_to_end(conn, 10_000).await
         }
     }
     .await;
-    tcp_close().await;
+    tcp_close(conn).await;
     result
 }
 

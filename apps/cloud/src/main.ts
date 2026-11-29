@@ -19,6 +19,7 @@ export async function startCloud(config: CloudConfig) {
   server.on("upgrade", (req, socket, head) => {
     const path = (req.url ?? "").split("?")[0];
     if (path === "/api/sync") void hub.handleUpgrade(req, socket, head);
+    else if (path === "/api/files/live") void hub.handleFilesUpgrade(req, socket, head);
     else socket.destroy();
   });
   await new Promise<void>((resolve) => server.listen(config.port, resolve));

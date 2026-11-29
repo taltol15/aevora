@@ -35,6 +35,7 @@ mod task;
 mod tls;
 mod virtio;
 mod wm;
+mod ws;
 
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, Ordering};

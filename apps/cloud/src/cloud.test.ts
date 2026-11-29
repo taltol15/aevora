@@ -395,3 +395,56 @@ describe("files over HTTP (for the kernel)", () => {
     expect(saved[0]!.n).toBe(1);
   });
 });
+
+describe("live files (for the kernel)", () => {
+  function live(token: string, folder = "/Kernel") {
+    const ws = new WebSocket(`${base.replace("http", "ws")}/api/files/live?folder=${encodeURIComponent(folder)}`, { headers: { authorization: `Bearer ${token}` } });
+    const inbox: any[] = [];
+    ws.on("message", (d) => inbox.push(JSON.parse(d.toString())));
+    const opened = new Promise<void>((resolve, reject) => {
+      ws.on("open", () => resolve());
+      ws.on("unexpected-response", (_req, res) => reject(new Error(String(res.statusCode))));
+      ws.on("error", reject);
+    });
+    return { ws, inbox, opened };
+  }
+
+  it("refuses without a session", async () => {
+    await expect(live("nope").opened).rejects.toThrow("401");
+  });
+
+  it("sends a snapshot, then changes both ways, without echoes or other folders", async () => {
+    const u = await makeUser("Live");
+    await api("/api/files/content?path=/Kernel/a.txt", { method: "PUT", token: u.token, body: "first" });
+    await api("/api/files/content?path=/Docs/private.txt", { method: "PUT", token: u.token, body: "not for the kernel" });
+    const device = connect(u.token);
+    await device.ready;
+    const k = live(u.token);
+    await k.opened;
+    await until(() => k.inbox.length > 0);
+    expect(k.inbox[0]).toEqual({ type: "snapshot", files: [expect.objectContaining({ path: "/Kernel/a.txt", content: "first" })] });
+
+    // Kernel → everyone else, live.
+    k.ws.send(JSON.stringify({ type: "put", path: "/Kernel/b.txt", content: "from the kernel" }));
+    await until(() => readFiles(device.doc)["/Kernel/b.txt"]?.content === "from the kernel");
+    // Device → kernel, live.
+    device.doc.transact(() => applyFilesDiff(device.doc, readFiles(device.doc), writeFile(readFiles(device.doc), "/Kernel/a.txt", "edited on the laptop")));
+    await until(() => k.inbox.some((m) => m.type === "put" && m.path === "/Kernel/a.txt" && m.content === "edited on the laptop"));
+    // Deletions both ways.
+    k.ws.send(JSON.stringify({ type: "delete", path: "/Kernel/b.txt" }));
+    await until(() => !("/Kernel/b.txt" in readFiles(device.doc)));
+    await api("/api/files/content?path=/Kernel/a.txt", { method: "DELETE", token: u.token });
+    await until(() => k.inbox.some((m) => m.type === "delete" && m.path === "/Kernel/a.txt"));
+    // Other folders stay private, and the kernel never hears its own changes back.
+    await api("/api/files/content?path=/Docs/private.txt", { method: "PUT", token: u.token, body: "changed" });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(k.inbox.some((m) => m.path?.startsWith("/Docs"))).toBe(false);
+    expect(k.inbox.some((m) => m.path === "/Kernel/b.txt")).toBe(false);
+    // Writing outside its folder is refused.
+    k.ws.send(JSON.stringify({ type: "put", path: "/Docs/private.txt", content: "overwritten" }));
+    await until(() => k.inbox.some((m) => m.type === "error"));
+    expect(await (await api("/api/files/content?path=/Docs/private.txt", { token: u.token })).text()).toBe("changed");
+    k.ws.close();
+    device.ws.close();
+  });
+});
