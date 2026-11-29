@@ -4,6 +4,13 @@ description: What's new in each version of Aevora.
 ---
 # Changelog
 
+## 1.0 “Live”
+- **Live sync.** Once linked, the kernel keeps a live connection to Aevora Cloud. A file you write in the kernel appears on your other devices as you save it, and changes from them, deletions too, arrive in the kernel by themselves. No sync command needed.
+- **Edit, a text editor.** Open it from the kernel's top bar. Type, move around with the arrows, and save with Ctrl+S. If the file changes on another device while it's open, the editor shows the new version.
+- **Permissions for programs.** Like apps in Aevora OS, each program gets only what it needs. Edit is the one program allowed to change files, and `programs` lists who gets what.
+- Under the hood: several network connections at once, long-lived TLS connections, and a WebSocket client.
+- 26 kernel self-tests on every change, on BIOS and UEFI, and new cloud tests for the live protocol.
+
 ## 0.9 “Together”
 - **The kernel joins your Aevora ID.** Make a code in Aevora OS (Account → Link a device), type `cloud link <code>` in the kernel, and it becomes one of your devices. `cloud sync` moves files both ways, and they show up in the Files app on your other devices right away.
 - **The session stays private.** The kernel keeps it in a file no program can read.
